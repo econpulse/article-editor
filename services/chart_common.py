@@ -733,10 +733,11 @@ def _compute_pretty_x_axis_ticks(
         else:
             step_years = 10
 
-        start_y = (min_date.year // step_years) * step_years
+        start_y = max(1, (min_date.year // step_years) * step_years)
+        end_y = min(9999, max_date.year + 1)
         ticks = [
             (date(y, 1, 1), str(y))
-            for y in range(start_y, max_date.year + 2, step_years)
+            for y in range(start_y, end_y + 1, step_years)
             if min_date <= date(y, 1, 1) <= max_date
         ]
         if len(ticks) >= 3 or (len(ticks) >= 2 and span_years < 3.0):
@@ -744,7 +745,7 @@ def _compute_pretty_x_axis_ticks(
         if step_years > 1:
             ticks = [
                 (date(y, 1, 1), str(y))
-                for y in range(min_date.year, max_date.year + 2, 1)
+                for y in range(max(1, min_date.year), min(9999, max_date.year + 1) + 1, 1)
                 if min_date <= date(y, 1, 1) <= max_date
             ]
             if len(ticks) >= 2:
@@ -792,6 +793,8 @@ def _compute_pretty_x_axis_ticks(
     curr = min_date
     while curr <= max_date:
         ticks.append((curr, curr.strftime("%d.%m.%y")))
+        if curr > date.max - timedelta(days=step_d):
+            break
         curr += timedelta(days=step_d)
     if len(ticks) >= 2:
         return ticks
@@ -800,6 +803,55 @@ def _compute_pretty_x_axis_ticks(
         (min_date, _format_date_tick(min_date, total_days)),
         (max_date, _format_date_tick(max_date, total_days)),
     ]
+
+
+def _compute_bar_x_axis_ticks(
+    bar_dates: list[date],
+    x_px_fn: Any,
+    axis_font_size: float,
+) -> list[tuple[date, str]]:
+    """
+    Berechnet X-Achsen-Ticks exakt auf den tatsächlichen Balkendaten (`bar_dates`),
+    damit Datumswerte bei Säulendiagrammen mittig unter ihren Säulen stehen.
+    """
+    if not bar_dates:
+        return []
+
+    if len(bar_dates) == 1:
+        dt = bar_dates[0]
+        return [(dt, dt.strftime("%d.%m.%y"))]
+
+    if len({d.year for d in bar_dates}) == len(bar_dates):
+        fmt = "%Y"
+    elif len({(d.year, d.month) for d in bar_dates}) == len(bar_dates):
+        fmt = "%m.%Y"
+    else:
+        fmt = "%d.%m.%y"
+
+    items = [
+        (dt, dt.strftime(fmt), float(x_px_fn(dt)), _estimate_label_width_px(dt.strftime(fmt), axis_font_size))
+        for dt in bar_dates
+    ]
+
+    min_gap = 10.0
+
+    def _fits(subset: list[tuple[date, str, float, float]]) -> bool:
+        for i in range(1, len(subset)):
+            prev_x, prev_w = subset[i - 1][2], subset[i - 1][3]
+            curr_x, curr_w = subset[i][2], subset[i][3]
+            if prev_x + prev_w * 0.5 + min_gap > curr_x - curr_w * 0.5:
+                return False
+        return True
+
+    if _fits(items):
+        return [(dt, lbl) for dt, lbl, _, _ in items]
+
+    for step in range(2, len(items)):
+        subset = items[::step]
+        if len(subset) >= 2 and _fits(subset):
+            return [(dt, lbl) for dt, lbl, _, _ in subset]
+
+    return [(items[0][0], items[0][1]), (items[-1][0], items[-1][1])]
 
 
 def _render_empty_state_svg(message: str, detail: str = "", embed_fonts: bool = True) -> str:
@@ -833,11 +885,17 @@ def render_timeseries_svg(
     max_ord = float(max_date.toordinal())
 
     has_bars = any(bool(s["chart_types_set"] & {"bar", "stacked_bar"}) for s in resolved_series)
+    bar_dates_all: list[date] = (
+        sorted({d for s in resolved_series if s["chart_types_set"] & {"bar", "stacked_bar"} for d, _ in s["points"]})
+        if has_bars
+        else []
+    )
     if math.isclose(min_ord, max_ord):
         min_ord -= 15.0
         max_ord += 15.0
     elif has_bars:
-        pad_days = max(4.0, (max_ord - min_ord) * 0.045)
+        pad_ratio = 0.08 if len(bar_dates_all) <= 6 else 0.045
+        pad_days = max(4.0, (max_ord - min_ord) * pad_ratio)
         min_ord -= pad_days
         max_ord += pad_days
 
@@ -1039,7 +1097,11 @@ def render_timeseries_svg(
         svg_parts.append("  </g>")
 
     # X-Achsen-Labels
-    x_ticks_data = _compute_pretty_x_axis_ticks(min_date, max_date, is_column_layout)
+    if has_bars and 1 <= len(bar_dates_all) <= 24:
+        x_ticks_data = _compute_bar_x_axis_ticks(bar_dates_all, x_px, axis_font_size)
+    else:
+        x_ticks_data = _compute_pretty_x_axis_ticks(min_date, max_date, is_column_layout)
+    x_label_max_right = float(svg_w) if not has_right_axis else plot_right
     svg_parts.append(
         f'  <g font-family="{FONT_BODY}" font-weight="{FONT_WEIGHT_BODY}" font-size="{axis_font_size}" fill="#5A687C">'
     )
@@ -1051,9 +1113,9 @@ def render_timeseries_svg(
             svg_parts.append(
                 f'    <text x="{max(0.0, tx - half_lbl_w):.1f}" y="{x_axis_label_y:.1f}" text-anchor="start">{lbl}</text>'
             )
-        elif idx_t == len(x_ticks_data) - 1 and tx + half_lbl_w > plot_right:
+        elif idx_t == len(x_ticks_data) - 1 and tx + half_lbl_w > x_label_max_right:
             svg_parts.append(
-                f'    <text x="{plot_right:.1f}" y="{x_axis_label_y:.1f}" text-anchor="end">{lbl}</text>'
+                f'    <text x="{x_label_max_right:.1f}" y="{x_axis_label_y:.1f}" text-anchor="end">{lbl}</text>'
             )
         else:
             svg_parts.append(
@@ -1149,8 +1211,10 @@ def render_timeseries_svg(
                         neg_cursor += val
                     rect_h = max(1.0, abs(y_end - y_start))
                     rect_top = min(y_start, y_end)
+                    rect_w = max(2.0, single_bar_w - 0.8)
+                    bx_centered = bx + (single_bar_w - rect_w) * 0.5
                     svg_parts.append(
-                        f'    <rect x="{bx:.1f}" y="{rect_top:.1f}" width="{max(2.0, single_bar_w - 0.8):.1f}" '
+                        f'    <rect x="{bx_centered:.1f}" y="{rect_top:.1f}" width="{rect_w:.1f}" '
                         f'height="{rect_h:.1f}" fill="{s["color"]}" rx="1"/>'
                     )
                 slot_idx += 1
@@ -1160,12 +1224,14 @@ def render_timeseries_svg(
                 if val is not None:
                     ax = s.get("y_axis", "left")
                     bx = cluster_left + slot_idx * single_bar_w
+                    rect_w = max(2.0, single_bar_w - 1.0)
+                    bx_centered = bx + (single_bar_w - rect_w) * 0.5
                     vy = y_px_for(ax, val)
                     z_y = zero_y_for(ax)
                     rect_top = min(vy, z_y)
                     rect_h = max(1.5, abs(z_y - vy))
                     svg_parts.append(
-                        f'    <rect x="{bx:.1f}" y="{rect_top:.1f}" width="{max(2.0, single_bar_w - 1.0):.1f}" '
+                        f'    <rect x="{bx_centered:.1f}" y="{rect_top:.1f}" width="{rect_w:.1f}" '
                         f'height="{rect_h:.1f}" fill="{s["color"]}" rx="1"/>'
                     )
                 slot_idx += 1

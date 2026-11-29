@@ -22,6 +22,7 @@ from server.collab import (
     set_peer_preview_mode,
 )
 from server.state import SessionState
+from services.chart_common import _render_empty_state_svg
 from services.chart_generator import generate_db_chart_svg
 from services.custom_chart_generator import generate_custom_chart_svg
 
@@ -47,12 +48,20 @@ def register_preview_handlers(
         bid = blk.get("id", "")
         if not bid:
             return
-        if is_db_chart:
-            cur_doc = state.current_doc.get()
-            max_date = cur_doc.metadata.publication_date if cur_doc else None
-            svg_markup = await asyncio.to_thread(generate_db_chart_svg, blk, True, max_date)
-        else:
-            svg_markup = await asyncio.to_thread(generate_custom_chart_svg, blk, True)
+        try:
+            if is_db_chart:
+                cur_doc = state.current_doc.get()
+                max_date = cur_doc.metadata.publication_date if cur_doc else None
+                svg_markup = await asyncio.to_thread(generate_db_chart_svg, blk, True, max_date)
+            else:
+                svg_markup = await asyncio.to_thread(generate_custom_chart_svg, blk, True)
+        except Exception as exc:
+            logger.warning(f"Chart-Vorschau fehlgeschlagen ({bid}): {exc}")
+            svg_markup = _render_empty_state_svg(
+                "Vorschau konnte nicht geladen werden",
+                "Bitte Eingaben und Datumsbereich prüfen.",
+                embed_fonts=True,
+            )
         b64 = base64.b64encode(svg_markup.encode("utf-8")).decode("ascii")
         axis_defaults = None
         m_axes = re.search(r'data-axes-meta="([^"]+)"', svg_markup[:600])

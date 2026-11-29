@@ -1573,6 +1573,13 @@ def query_timeseries_data(
     upper_map = {t.upper(): t for t in cleaned}
     start_dt = _coerce_to_date(start_date)
     end_dt = _coerce_to_date(end_date)
+    if start_dt is not None and end_dt is not None and start_dt > end_dt:
+        return {}
+    # MSSQL DATETIME/DATE-Kompatibilität: historische Werte vor 1753 vermeiden
+    if start_dt is not None and start_dt < date(1753, 1, 1):
+        start_dt = date(1753, 1, 1)
+    if end_dt is not None and end_dt < date(1753, 1, 1):
+        return {}
 
     # Exakte DB-Ticker-Namen aus dem In-Memory-Katalog auflösen für direkten Index-Seek auf (ticker, date)
     canonical_tickers: list[str] = []
@@ -1603,7 +1610,11 @@ def query_timeseries_data(
             stmt = stmt.where(TimeSeriesModel.date <= end_dt)
 
         stmt = stmt.order_by(TimeSeriesModel.date.asc())
-        rows = session.execute(stmt).all()
+        try:
+            rows = session.execute(stmt).all()
+        except Exception as exc:
+            logger.warning(f"Zeitreihen-Abfrage fehlgeschlagen (start={start_dt}, end={end_dt}): {exc}")
+            return {}
 
         by_upper: dict[str, dict[date, float]] = {}
         meta_by_upper: dict[str, tuple[str, str]] = {}

@@ -19,9 +19,12 @@ import contextlib
 import contextvars
 import hashlib
 import json
+import logging
 import time
 from datetime import date
 from typing import Any, Iterator
+
+logger = logging.getLogger("lukb_cms.chart_generator")
 
 from database.repository import query_timeseries_data
 from services.chart_common import (
@@ -213,22 +216,30 @@ def generate_db_chart_svg(
 
     requested_tickers = [it["ticker"] for it in configured_items]
     end_date_limit = max_date or block_data.get("end_date")
-    if pkg_ts_cache is not None:
-        ts_key = json.dumps(
-            {
-                "tickers": [t.upper() for t in requested_tickers],
-                "start": start_date_str,
-                "end": str(end_date_limit or ""),
-            },
-            sort_keys=True,
-        )
-        if ts_key not in pkg_ts_cache:
-            pkg_ts_cache[ts_key] = query_timeseries_data(
-                requested_tickers, start_date=start_date_str, end_date=end_date_limit
+    try:
+        if pkg_ts_cache is not None:
+            ts_key = json.dumps(
+                {
+                    "tickers": [t.upper() for t in requested_tickers],
+                    "start": start_date_str,
+                    "end": str(end_date_limit or ""),
+                },
+                sort_keys=True,
             )
-        db_data = pkg_ts_cache[ts_key]
-    else:
-        db_data = query_timeseries_data(requested_tickers, start_date=start_date_str, end_date=end_date_limit)
+            if ts_key not in pkg_ts_cache:
+                pkg_ts_cache[ts_key] = query_timeseries_data(
+                    requested_tickers, start_date=start_date_str, end_date=end_date_limit
+                )
+            db_data = pkg_ts_cache[ts_key]
+        else:
+            db_data = query_timeseries_data(requested_tickers, start_date=start_date_str, end_date=end_date_limit)
+    except Exception as exc:
+        logger.warning(f"DB-Chart-Abfrage fehlgeschlagen ({requested_tickers}, start={start_date_str}): {exc}")
+        return _render_empty_state_svg(
+            "Daten konnten nicht geladen werden",
+            f"Geprüfter Zeitraum ab Startdatum {start_date_str}",
+            embed_fonts=embed_fonts,
+        )
 
     resolved_series: list[dict[str, Any]] = []
     for it in configured_items:
@@ -266,12 +277,20 @@ def generate_db_chart_svg(
             embed_fonts=embed_fonts,
         )
 
-    result_svg = render_timeseries_svg(
-        resolved_series,
-        block_data,
-        is_column_layout=is_column_layout,
-        embed_fonts=embed_fonts,
-        rebasing=rebasing,
-    )
+    try:
+        result_svg = render_timeseries_svg(
+            resolved_series,
+            block_data,
+            is_column_layout=is_column_layout,
+            embed_fonts=embed_fonts,
+            rebasing=rebasing,
+        )
+    except Exception as exc:
+        logger.warning(f"DB-Chart-Rendering fehlgeschlagen: {exc}")
+        return _render_empty_state_svg(
+            "Grafik konnte nicht gerendert werden",
+            f"Geprüfter Zeitraum ab Startdatum {start_date_str}",
+            embed_fonts=embed_fonts,
+        )
     _DB_CHART_SVG_CACHE.set(cache_key, result_svg)
     return result_svg

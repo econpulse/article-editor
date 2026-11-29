@@ -843,6 +843,119 @@ def test_dual_y_axis_and_manual_scale():
     assert left_n_int == right_n_int
 
 
+def test_bar_chart_date_label_alignment():
+    """Prüft, dass Datumslabels bei Timeseries-Bar-Charts exakt mittig unter den zugehörigen Säulen sitzen."""
+    import re as _re
+    from datetime import date as _date
+    from services.chart_common import render_timeseries_svg
+
+    # 1. 4 Quartalsbalken im Spaltenlayout: Labels müssen exakt auf Balkenmitte liegen
+    pts_4 = [
+        (_date(2025, 12, 31), 1.5),
+        (_date(2026, 3, 31), 2.1),
+        (_date(2026, 6, 30), 1.8),
+        (_date(2026, 9, 30), 2.4),
+    ]
+    series_4 = [
+        {
+            "label": "Rendite",
+            "color": "#037FDA",
+            "chart_types": ["bar"],
+            "chart_types_set": {"bar"},
+            "y_axis": "left",
+            "points": pts_4,
+            "points_map": dict(pts_4),
+        }
+    ]
+    svg_4 = render_timeseries_svg(series_4, {"layout": "column", "show_legend": False}, is_column_layout=True, embed_fonts=False)
+
+    # Balken-Zentren aus <rect ... rx="1"/> (ohne clipPath-Rect)
+    bar_rects = _re.findall(r'<rect x="([\d.]+)" y="[\d.]+" width="([\d.]+)" height="[\d.]+" fill="#037FDA" rx="1"/>', svg_4)
+    assert len(bar_rects) == 4
+    bar_centers = [float(x) + float(w) * 0.5 for x, w in bar_rects]
+
+    # X-Achsen-Datumslabels (Format MM.YYYY)
+    x_labels = _re.findall(r'<text x="([\d.]+)" y="[\d.]+" text-anchor="middle">(\d{2}\.\d{4})</text>', svg_4)
+    assert [lbl for _, lbl in x_labels] == ["12.2025", "03.2026", "06.2026", "09.2026"]
+    for (lx, _), bc in zip(x_labels, bar_centers):
+        assert abs(float(lx) - bc) <= 0.25, f"Label-X {lx} weicht von Balkenmitte {bc} ab"
+
+    # 2. Einzelner Balken: exakt 1 Datumslabel (kein doppeltes Label) mittig unter der Säule
+    pts_1 = [(_date(2026, 6, 30), 3.0)]
+    series_1 = [
+        {
+            "label": "Einzelwert",
+            "color": "#037FDA",
+            "chart_types": ["bar"],
+            "chart_types_set": {"bar"},
+            "y_axis": "left",
+            "points": pts_1,
+            "points_map": dict(pts_1),
+        }
+    ]
+    svg_1 = render_timeseries_svg(series_1, {"layout": "column", "show_legend": False}, is_column_layout=True, embed_fonts=False)
+    x_labels_1 = _re.findall(r'<text x="([\d.]+)" y="[\d.]+" text-anchor="middle">(\d{2}\.\d{2}\.\d{2})</text>', svg_1)
+    assert len(x_labels_1) == 1
+    bar_rect_1 = _re.findall(r'<rect x="([\d.]+)" y="[\d.]+" width="([\d.]+)" height="[\d.]+" fill="#037FDA" rx="1"/>', svg_1)
+    assert len(bar_rect_1) == 1
+    bc1 = float(bar_rect_1[0][0]) + float(bar_rect_1[0][1]) * 0.5
+    assert abs(float(x_labels_1[0][0]) - bc1) <= 0.25
+
+    # 3. 14 Monatsbalken: jedes angezeigte Datum muss exakt auf einer Balkenmitte liegen (kein Zwischen-Datum)
+    pts_14 = [(_date(2025 + (m - 1) // 12, ((m - 1) % 12) + 1, 28), float(m)) for m in range(1, 15)]
+    series_14 = [
+        {
+            "label": "Monat",
+            "color": "#037FDA",
+            "chart_types": ["bar"],
+            "chart_types_set": {"bar"},
+            "y_axis": "left",
+            "points": pts_14,
+            "points_map": dict(pts_14),
+        }
+    ]
+    svg_14 = render_timeseries_svg(series_14, {"layout": "column", "show_legend": False}, is_column_layout=True, embed_fonts=False)
+    bar_rects_14 = _re.findall(r'<rect x="([\d.]+)" y="[\d.]+" width="([\d.]+)" height="[\d.]+" fill="#037FDA" rx="1"/>', svg_14)
+    bar_centers_14 = [float(x) + float(w) * 0.5 for x, w in bar_rects_14]
+    x_labels_14 = _re.findall(r'<text x="([\d.]+)" y="[\d.]+" text-anchor="middle">(\d{2}\.\d{4})</text>', svg_14)
+    assert len(x_labels_14) >= 2
+    for lx_str, _ in x_labels_14:
+        lx = float(lx_str)
+        assert any(abs(lx - bc) <= 0.25 for bc in bar_centers_14), f"Label-X {lx} liegt nicht auf einer Balkenmitte"
+
+
+def test_db_chart_empty_and_bad_dates_no_crash(monkeypatch):
+    """Prüft, dass DB-Charts bei leeren Ergebnissen, ungültigen Daten oder DB-Fehlern nicht abstürzen."""
+    from database.repository import init_db_and_seed
+    from services.chart_generator import generate_db_chart_svg
+
+    init_db_and_seed()
+
+    for bad_date in ("2099-01-01", "0002-01-01", "9999-12-31", "2026-13-45", "nicht-ein-datum", ""):
+        blk = {
+            "id": "blk_db_empty",
+            "type": "db_chart",
+            "start_date": bad_date,
+            "series": [{"ticker": "SMI", "chart_type": "bar"}],
+        }
+        svg = generate_db_chart_svg(blk, embed_fonts=False, max_date="2026-11-29")
+        assert svg.startswith("<svg") and "</svg>" in svg
+
+    # Simulierter DB-Fehler (z.B. MSSQL Out-of-Range Date) darf nicht crashen
+    def _boom(*args, **kwargs):
+        raise RuntimeError("Simulated MSSQL conversion error")
+
+    monkeypatch.setattr("services.chart_generator.query_timeseries_data", _boom)
+    blk_err = {
+        "id": "blk_db_err",
+        "type": "db_chart",
+        "start_date": "2025-01-01",
+        "series": [{"ticker": "SMI", "chart_type": "line"}],
+    }
+    svg_err = generate_db_chart_svg(blk_err, embed_fonts=False)
+    assert svg_err.startswith("<svg") and "Daten konnten nicht geladen werden" in svg_err
+
+
 if __name__ == "__main__":
     test_parsing_helpers()
     test_auto_detection()
