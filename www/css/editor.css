@@ -1831,9 +1831,40 @@ h1, h2, h3, h4, h5, h6, strong, b, label, .font-medium {
 
 .db-chart-series-row {
   display: grid;
-  grid-template-columns: 14px 120px auto auto 1fr 28px;
+  grid-template-columns: 18px 14px 120px auto auto 1fr 28px;
   gap: 7px;
   align-items: center;
+}
+
+.db-series-drag-handle {
+  cursor: grab;
+  color: var(--lukb-muted);
+  font-size: 14px;
+  line-height: 1;
+  padding: 4px 2px;
+  text-align: center;
+  user-select: none;
+  border-radius: 3px;
+}
+
+.db-series-drag-handle:hover {
+  color: var(--lukb-navy);
+  background: #E2E8F0;
+}
+
+.db-series-drag-handle:active {
+  cursor: grabbing;
+}
+
+.db-series-drag-handle.is-disabled {
+  opacity: 0.35;
+  cursor: default;
+  pointer-events: none;
+}
+
+.db-chart-series-row.sortable-ghost {
+  opacity: 0.45;
+  border-radius: var(--radius-sm);
 }
 
 .db-chart-axis-bar {

@@ -527,6 +527,10 @@
     seriesSection.appendChild(seriesListEl);
 
     function renderSeriesRows() {
+      if (seriesListEl._seriesSortable) {
+        seriesListEl._seriesSortable.destroy();
+        seriesListEl._seriesSortable = null;
+      }
       seriesListEl.innerHTML = "";
       const count = blk.series.length;
       const activeColors = getActivePaletteColors();
@@ -545,6 +549,14 @@
 
         const row = document.createElement("div");
         row.className = "db-chart-series-row";
+
+        const dragHandle = document.createElement("span");
+        dragHandle.className = "db-series-drag-handle" + (count <= 1 ? " is-disabled" : "");
+        dragHandle.title =
+          count > 1
+            ? "Ziehen zum Umsortieren (Drag & Drop)"
+            : "Mindestens zwei Zeitreihen zum Umsortieren erforderlich";
+        dragHandle.textContent = "⋮⋮";
 
         const colorDot = document.createElement("span");
         colorDot.className = "db-series-color-dot";
@@ -666,6 +678,7 @@
           markDirty();
         });
 
+        row.appendChild(dragHandle);
         row.appendChild(colorDot);
         row.appendChild(tickerInp);
         row.appendChild(typeTogglesWrap);
@@ -674,6 +687,27 @@
         row.appendChild(delBtn);
         seriesListEl.appendChild(row);
       });
+
+      if (typeof window.Sortable !== "undefined" && blk.series.length > 1) {
+        seriesListEl._seriesSortable = window.Sortable.create(seriesListEl, {
+          handle: ".db-series-drag-handle",
+          draggable: ".db-chart-series-row",
+          animation: 150,
+          ghostClass: "sortable-ghost",
+          onStart: function () {
+            closeTickerSuggestPopover();
+          },
+          onEnd: function (evt) {
+            if (evt.oldIndex == null || evt.newIndex == null || evt.oldIndex === evt.newIndex) return;
+            const moved = blk.series.splice(evt.oldIndex, 1)[0];
+            blk.series.splice(evt.newIndex, 0, moved);
+            renderSeriesRows();
+            requestDbChartPreview(blk, true);
+            markDirty();
+            if (typeof flushAutosave === "function") flushAutosave(false);
+          },
+        });
+      }
     }
 
     addSeriesBtn.addEventListener("click", function () {
