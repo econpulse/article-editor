@@ -46,6 +46,8 @@ def test_bind_number_units_positive_and_negative_cases():
     assert bind_number_units("1. Halbjahr und 2. Semester") == "1.\u00a0Halbjahr und 2.\u00a0Semester"
     assert bind_number_units("8. November 2026") == "8.\u00a0November 2026"
     assert bind_number_units("21. Jahrhundert") == "21.\u00a0Jahrhundert"
+    assert bind_number_units("in der 3. Säule (Säule 3a)") == "in der 3.\u00a0Säule (Säule 3a)"
+    assert bind_number_units("1. und 2. Säule") == "1. und 2.\u00a0Säule"
 
     # Negative Fälle: normale Wörter und Zeilenumbrüche bleiben unberührt
     assert bind_number_units("10 Jahre später") == "10 Jahre später"

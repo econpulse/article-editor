@@ -54,7 +54,7 @@
     tmp.innerHTML = raw
       .replace(/<br\s*\/?>/gi, "\n")
       .replace(/<\/(?:p|div)>/gi, "\n");
-    return (tmp.textContent || tmp.innerText || "").replace(/\u00A0/g, " ").replace(/\n+$/, "");
+    return (tmp.textContent || tmp.innerText || "").replace(/\n+$/, "");
   }
 
   const CELL_FORMAT_SPECS = {

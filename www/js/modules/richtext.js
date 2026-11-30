@@ -623,8 +623,8 @@
     // 1. Zeilenenden vereinheitlichen (Windows \r\n -> \n)
     let t = rawText.replace(/\r\n/g, "\n").replace(/\r/g, "\n");
 
-    // 2. Geschützte Leerzeichen & unsichtbare Steuerzeichen normalisieren
-    t = t.replace(/\u00A0/g, " ").replace(/\u200B/g, "");
+    // 2. Unsichtbare Zero-Width-Steuerzeichen entfernen (geschützte Leerzeichen \u00A0 bleiben erhalten)
+    t = t.replace(/\u200B/g, "");
 
     // 3. Weiche Trennstriche (Soft-Hyphen / &shy;) am Zeilenende oder im Text entfernen
     t = t.replace(/\u00AD\s*\n\s*/g, "");
@@ -1261,6 +1261,56 @@
     updateView();
   }
 
+
+  function insertNonBreakingSpaceAtCursor(targetEl) {
+    if (!targetEl) return false;
+    if (targetEl.isContentEditable) {
+      if (document.execCommand("insertText", false, "\u00A0")) {
+        return true;
+      }
+      const sel = window.getSelection();
+      if (sel && sel.rangeCount > 0) {
+        const range = sel.getRangeAt(0);
+        if (targetEl.contains(range.commonAncestorContainer)) {
+          range.deleteContents();
+          const textNode = document.createTextNode("\u00A0");
+          range.insertNode(textNode);
+          range.setStartAfter(textNode);
+          range.collapse(true);
+          sel.removeAllRanges();
+          sel.addRange(range);
+          targetEl.dispatchEvent(new Event("input", { bubbles: true }));
+          return true;
+        }
+      }
+      return false;
+    }
+
+    if (!document.execCommand("insertText", false, "\u00A0")) {
+      const start = typeof targetEl.selectionStart === "number" ? targetEl.selectionStart : targetEl.value.length;
+      const end = typeof targetEl.selectionEnd === "number" ? targetEl.selectionEnd : start;
+      targetEl.setRangeText("\u00A0", start, end, "end");
+      targetEl.dispatchEvent(new Event("input", { bubbles: true }));
+    }
+    return true;
+  }
+
+  document.addEventListener("keydown", function (e) {
+    if ((e.ctrlKey || e.metaKey) && e.shiftKey && !e.altKey && (e.code === "Space" || e.key === " ")) {
+      const active = document.activeElement;
+      if (!active) return;
+      const isTextInput =
+        (active.tagName === "TEXTAREA" ||
+          (active.tagName === "INPUT" && /^(?:text|search|url|tel|email|)$/i.test(active.type || "text"))) &&
+        !active.readOnly &&
+        !active.disabled;
+      const isEditable = active.isContentEditable;
+      if (!isTextInput && !isEditable) return;
+      e.preventDefault();
+      e.stopPropagation();
+      insertNonBreakingSpaceAtCursor(active);
+    }
+  });
 
   Object.assign(E, {
     activePopover: activePopover,

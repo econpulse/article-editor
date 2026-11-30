@@ -120,7 +120,7 @@ _MAGNITUDE_CURRENCY_RE = re.compile(
 _ORDINAL_PERIOD_RE = re.compile(
     r"(?<=\d\.)[ \t]+("
     r"(?:Quartal(?:s|e|en)?|Halbjahr(?:es|s|e|en)?|Semester(?:s)?|Trimester(?:s)?|"
-    r"Jahrhundert(?:s|e|en)?|Jahrzehnt(?:s|e|en)?|"
+    r"Jahrhundert(?:s|e|en)?|Jahrzehnt(?:s|e|en)?|Säule(?:n)?|"
     r"Januar|Jänner|Februar|März|April|Mai|Juni|Juli|August|September|Oktober|November|Dezember)"
     r"(?=$|[\s,;:.\-–—/)\]}»\"'!?])"
     r")"
