@@ -148,10 +148,12 @@
     res.columns.forEach(function (col) {
       if (col === blk.x_col || seen[col]) return;
       seen[col] = true;
+      const initType = blk.chart_type === "timeseries" ? "line" : "bar";
       newSeries.push({
         field: col,
         label: col,
-        chart_type: blk.chart_type === "timeseries" ? "line" : "bar",
+        chart_type: initType,
+        chart_types: [initType],
         line_style: "solid",
         enabled: true,
         y_axis: "left",
@@ -742,7 +744,10 @@
       seriesCardTitle.style.fontSize = "12.5px";
       seriesCardTitle.style.color = "#002855";
       seriesCardTitle.style.marginBottom = "8px";
-      seriesCardTitle.textContent = "3. Wert-Spalten auswählen, sortieren & Datenreihen separat benennen";
+      seriesCardTitle.textContent =
+        blk.chart_type === "timeseries"
+          ? "3. Wert-Spalten auswählen, sortieren & konfigurieren (pro Reihe auch mehrere Typen wählbar, z.B. Line + Dot oder Step + Area)"
+          : "3. Wert-Spalten auswählen, sortieren & Datenreihen separat benennen";
       seriesCard.appendChild(seriesCardTitle);
 
       const seriesList = blk.series || [];
@@ -770,6 +775,7 @@
           rowEl.className = "custom-chart-series-row";
           rowEl.style.display = "flex";
           rowEl.style.alignItems = "center";
+          rowEl.style.flexWrap = "wrap";
           rowEl.style.gap = "8px";
           rowEl.style.marginBottom = "6px";
           rowEl.style.padding = "4px 8px";
@@ -830,6 +836,7 @@
           labelInp.type = "text";
           labelInp.className = "cms-input";
           labelInp.style.flex = "1";
+          labelInp.style.minWidth = "120px";
           labelInp.style.height = "28px";
           labelInp.style.fontSize = "12px";
           labelInp.placeholder = "Label für die Legende (z.B. " + s.field + ")";
@@ -841,43 +848,31 @@
           });
           rowEl.appendChild(labelInp);
 
-          // Bei Zeitreihen: Darstellungsart, Linienstil & Y-Achse (Links / Rechts) wählbar
+          // Bei Zeitreihen: Darstellungsart (Mehrfachauswahl), Linienstil & Y-Achse (Links / Rechts) wählbar
           if (blk.chart_type === "timeseries") {
-            const styleSel = document.createElement("select");
-            styleSel.className = "cms-select";
-            styleSel.style.width = "100px";
-            styleSel.style.height = "28px";
-            styleSel.style.fontSize = "11.5px";
-            styleSel.innerHTML =
-              '<option value="line">Linie</option>' +
-              '<option value="area">Fläche</option>' +
-              '<option value="step">Stufe</option>' +
-              '<option value="bar">Säule</option>' +
-              '<option value="dot">Punkte</option>';
-            styleSel.value = s.chart_type || "line";
-
             const lineStyleToggle = E.createSeriesLineStyleToggle(s, function () {
               markDirty();
               requestCustomChartPreview(blk, true);
               if (typeof flushAutosave === "function") flushAutosave(false);
             });
-            const syncLineStyleToggleState = function (ctype) {
-              const supportsDash = ctype === "line" || ctype === "step";
+            const syncLineStyleToggleState = function (ctypes) {
+              const arr = Array.isArray(ctypes) ? ctypes : [s.chart_type || "line"];
+              const supportsDash = arr.indexOf("line") !== -1 || arr.indexOf("step") !== -1;
               lineStyleToggle.style.opacity = supportsDash ? "" : "0.4";
               lineStyleToggle.style.pointerEvents = supportsDash ? "" : "none";
               lineStyleToggle.title = supportsDash
                 ? "Linienstil wählen (Durchgezogen / Gestrichelt)"
-                : "Linienstil nur für Linie oder Stufe verfügbar";
+                : "Linienstil nur für Line oder Step verfügbar";
             };
-            syncLineStyleToggleState(styleSel.value);
 
-            styleSel.addEventListener("change", function () {
-              s.chart_type = styleSel.value;
-              syncLineStyleToggleState(styleSel.value);
+            const typeTogglesWrap = E.createSeriesTypeToggles(s, function (nextTypes) {
+              syncLineStyleToggleState(nextTypes);
               markDirty();
               requestCustomChartPreview(blk, true);
             });
-            rowEl.appendChild(styleSel);
+            syncLineStyleToggleState(s.chart_types);
+
+            rowEl.appendChild(typeTogglesWrap);
             rowEl.appendChild(lineStyleToggle);
 
             const axisToggle = E.createSeriesAxisToggle(s, function (nextAxis) {

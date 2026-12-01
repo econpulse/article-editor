@@ -318,6 +318,31 @@ ChartLineStyle = Literal["solid", "dashed"]
 _VALID_CHART_TYPES = ("line", "step", "dot", "area", "bar", "stacked_bar")
 
 
+def _normalize_chart_types_dict(data: Any) -> Any:
+    """Normalisiert `chart_types` und `chart_type` für Zeitreihen-Serien."""
+    if not isinstance(data, dict):
+        return data
+    out = dict(data)
+    raw_types = out.get("chart_types")
+    single_type = out.get("chart_type") or "line"
+    if single_type not in _VALID_CHART_TYPES:
+        single_type = "line"
+
+    cleaned_types: list[str] = []
+    if isinstance(raw_types, (list, tuple)):
+        for t in raw_types:
+            ts = str(t).strip()
+            if ts in _VALID_CHART_TYPES and ts not in cleaned_types:
+                cleaned_types.append(ts)
+
+    if not cleaned_types:
+        cleaned_types = [single_type]
+
+    out["chart_types"] = cleaned_types
+    out["chart_type"] = cleaned_types[0]
+    return out
+
+
 class TimeSeriesItem(BaseModel):
     ticker: str = Field(default="", description="Ticker in der Tabelle ts_db")
     chart_type: ChartSeriesType = Field(default="line", description="Primäre Darstellungsart der Zeitreihe")
@@ -345,27 +370,7 @@ class TimeSeriesItem(BaseModel):
     @model_validator(mode="before")
     @classmethod
     def normalize_chart_types(cls, data: Any) -> Any:
-        if not isinstance(data, dict):
-            return data
-        out = dict(data)
-        raw_types = out.get("chart_types")
-        single_type = out.get("chart_type") or "line"
-        if single_type not in _VALID_CHART_TYPES:
-            single_type = "line"
-
-        cleaned_types: list[str] = []
-        if isinstance(raw_types, (list, tuple)):
-            for t in raw_types:
-                ts = str(t).strip()
-                if ts in _VALID_CHART_TYPES and ts not in cleaned_types:
-                    cleaned_types.append(ts)
-
-        if not cleaned_types:
-            cleaned_types = [single_type]
-
-        out["chart_types"] = cleaned_types
-        out["chart_type"] = cleaned_types[0]
-        return out
+        return _normalize_chart_types_dict(data)
 
 
 class DbChartBlock(ChartBlockBase):
@@ -397,7 +402,11 @@ class DbChartBlock(ChartBlockBase):
 class CustomChartSeriesItem(BaseModel):
     field: str = Field(default="", description="Spaltenname oder Spalten-Index in den Rohdaten")
     label: str = Field(default="", description="Benutzerdefiniertes Label für die Legende")
-    chart_type: ChartSeriesType = Field(default="line", description="Darstellungsart für Zeitreihen")
+    chart_type: ChartSeriesType = Field(default="line", description="Primäre Darstellungsart für Zeitreihen")
+    chart_types: list[ChartSeriesType] = Field(
+        default_factory=list,
+        description="Eine oder mehrere kombinierte Darstellungsarten derselben Zeitreihe (z.B. ['line', 'dot'] oder ['step', 'area'])",
+    )
     line_style: ChartLineStyle = Field(
         default="solid",
         description="Linienstil ('solid' = durchgezogen, 'dashed' = gestrichelt)",
@@ -414,6 +423,11 @@ class CustomChartSeriesItem(BaseModel):
     @classmethod
     def validate_y_axis(cls, v: Any) -> str:
         return "right" if str(v or "left").strip().lower() == "right" else "left"
+
+    @model_validator(mode="before")
+    @classmethod
+    def normalize_chart_types(cls, data: Any) -> Any:
+        return _normalize_chart_types_dict(data)
 
 
 class CustomChartBlock(ChartBlockBase):

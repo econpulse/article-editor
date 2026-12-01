@@ -335,6 +335,70 @@
     return wrap;
   }
 
+  function createSeriesTypeToggles(sItem, onChange) {
+    if (!Array.isArray(sItem.chart_types) || sItem.chart_types.length === 0) {
+      sItem.chart_types = [sItem.chart_type || "line"];
+    }
+    sItem.chart_type = sItem.chart_types[0];
+
+    const wrap = document.createElement("div");
+    wrap.className = "db-series-type-toggles";
+    const options = [
+      { val: "line", label: "Line", title: "Linie (kombinierbar mit Dot, Area etc.)" },
+      { val: "step", label: "Step", title: "Stufenlinie (kombinierbar mit Area, Dot etc.)" },
+      { val: "dot", label: "Dot", title: "Datenpunkte (kombinierbar mit Line, Step, Area, Bar)" },
+      { val: "area", label: "Area", title: "Fläche (kombinierbar mit Line, Step, Dot)" },
+      { val: "bar", label: "Bar", title: "Gruppierte Balken" },
+      { val: "stacked_bar", label: "Stacked", title: "Gestapelte Balken" },
+    ];
+
+    const btns = [];
+    function syncButtons() {
+      btns.forEach(function (entry) {
+        entry.btn.classList.toggle("active", sItem.chart_types.indexOf(entry.val) !== -1);
+      });
+    }
+
+    options.forEach(function (optInfo) {
+      const tBtn = document.createElement("button");
+      tBtn.type = "button";
+      const isActive = sItem.chart_types.indexOf(optInfo.val) !== -1;
+      tBtn.className = "db-type-toggle-btn" + (isActive ? " active" : "");
+      tBtn.textContent = optInfo.label;
+      tBtn.title = optInfo.title;
+      tBtn.addEventListener("click", function () {
+        const cur = Array.isArray(sItem.chart_types)
+          ? sItem.chart_types.slice()
+          : [sItem.chart_type || "line"];
+        const existingIdx = cur.indexOf(optInfo.val);
+        if (existingIdx !== -1) {
+          // Mindestens ein Typ muss pro Zeitreihe aktiv bleiben
+          if (cur.length > 1) {
+            cur.splice(existingIdx, 1);
+          }
+        } else {
+          // Bar & Stacked Bar schliessen sich innerhalb derselben Zeitreihe gegenseitig aus
+          if (optInfo.val === "bar") {
+            const sbIdx = cur.indexOf("stacked_bar");
+            if (sbIdx !== -1) cur.splice(sbIdx, 1);
+          } else if (optInfo.val === "stacked_bar") {
+            const bIdx = cur.indexOf("bar");
+            if (bIdx !== -1) cur.splice(bIdx, 1);
+          }
+          cur.push(optInfo.val);
+        }
+        sItem.chart_types = cur;
+        sItem.chart_type = cur[0];
+        syncButtons();
+        if (typeof onChange === "function") onChange(cur);
+      });
+      btns.push({ val: optInfo.val, btn: tBtn });
+      wrap.appendChild(tBtn);
+    });
+
+    return wrap;
+  }
+
   function applyChartAxisDefaults(blockId, axisDefaults) {
     if (!blockId || !axisDefaults) return;
     if (!state.chartAxisDefaults) state.chartAxisDefaults = {};
@@ -1713,6 +1777,7 @@
     createFullLayoutControl: createFullLayoutControl,
     createSeriesAxisToggle: createSeriesAxisToggle,
     createSeriesLineStyleToggle: createSeriesLineStyleToggle,
+    createSeriesTypeToggles: createSeriesTypeToggles,
     createSimpleLayoutSelect: createSimpleLayoutSelect,
     deepClone: deepClone,
     ensureUndoToastContainer: ensureUndoToastContainer,

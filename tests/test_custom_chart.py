@@ -1067,6 +1067,65 @@ def test_series_line_style_solid_and_dashed(monkeypatch):
     assert svg_db_dashed.count('stroke-dasharray="5,3"') == 1
 
 
+def test_custom_chart_timeseries_multi_chart_types():
+    """Prüft Mehrfachauswahl (line, step, dot, area, bar, stacked_bar) bei Excel-/Custom-Chart-Zeitreihen."""
+    from schemas.article import CustomChartBlock, CustomChartSeriesItem
+    from services.custom_chart_generator import _compute_custom_chart_cache_key, generate_custom_chart_svg
+
+    # 1. Schema-Normalisierung
+    item_single = CustomChartSeriesItem(field="A", chart_type="step")
+    assert item_single.chart_types == ["step"]
+    assert item_single.chart_type == "step"
+
+    item_multi = CustomChartSeriesItem(field="A", chart_types=["line", "dot", "line", "invalid"])
+    assert item_multi.chart_types == ["line", "dot"]
+    assert item_multi.chart_type == "line"
+
+    blk_model = CustomChartBlock(
+        chart_type="timeseries",
+        series=[{"field": "A", "chart_types": ["step", "area"]}],
+    )
+    assert blk_model.series[0].chart_types == ["step", "area"]
+    assert blk_model.series[0].chart_type == "step"
+
+    # 2. SVG-Rendering & Cache-Key für kombinierte Typen
+    tsv = (
+        "Datum\tSerieA\tSerieB\n"
+        "2024-01-01\t100\t200\n"
+        "2024-02-01\t110\t190\n"
+        "2024-03-01\t120\t210\n"
+    )
+    blk_line_only = {
+        "id": "blk_multi_custom",
+        "type": "custom_chart",
+        "chart_type": "timeseries",
+        "raw_tsv": tsv,
+        "series": [
+            {"field": "SerieA", "label": "Alpha", "chart_types": ["line"], "enabled": True},
+            {"field": "SerieB", "label": "Beta", "chart_types": ["step"], "enabled": True},
+        ],
+    }
+    blk_combined = {
+        "id": "blk_multi_custom",
+        "type": "custom_chart",
+        "chart_type": "timeseries",
+        "raw_tsv": tsv,
+        "series": [
+            {"field": "SerieA", "label": "Alpha", "chart_types": ["line", "dot"], "enabled": True},
+            {"field": "SerieB", "label": "Beta", "chart_types": ["step", "area"], "enabled": True},
+        ],
+    }
+    assert _compute_custom_chart_cache_key(blk_line_only, False) != _compute_custom_chart_cache_key(blk_combined, False)
+
+    svg_line_only = generate_custom_chart_svg(blk_line_only, embed_fonts=False)
+    svg_combined = generate_custom_chart_svg(blk_combined, embed_fonts=False)
+    assert "<polyline" in svg_combined
+    assert "<circle" in svg_combined
+    assert "<circle" not in svg_line_only
+    assert "fill-opacity=" in svg_combined
+    assert "fill-opacity=" not in svg_line_only
+
+
 if __name__ == "__main__":
     test_parsing_helpers()
     test_auto_detection()

@@ -34,6 +34,7 @@ from services.chart_common import (
     _render_empty_state_svg,
     compute_legend_item_positions,
     compute_plot_height_px,
+    extract_series_chart_types,
     format_axis_ticks,
     normalize_y_axis_config,
     open_svg_document,
@@ -977,7 +978,7 @@ def _render_timeseries_svg(
             field = s.get("field") if isinstance(s, dict) else getattr(s, "field", "")
             enabled = s.get("enabled", True) if isinstance(s, dict) else getattr(s, "enabled", True)
             label = s.get("label") if isinstance(s, dict) else getattr(s, "label", "")
-            ctype = s.get("chart_type") if isinstance(s, dict) else getattr(s, "chart_type", "line")
+            ctypes = extract_series_chart_types(s)
             l_style_raw = s.get("line_style") if isinstance(s, dict) else getattr(s, "line_style", "solid")
             l_style = "dashed" if str(l_style_raw or "solid").strip().lower() == "dashed" else "solid"
             y_ax_raw = s.get("y_axis") if isinstance(s, dict) else getattr(s, "y_axis", "left")
@@ -988,7 +989,8 @@ def _render_timeseries_svg(
                         "field": field,
                         "col_idx": columns.index(field),
                         "label": label if label else field,
-                        "chart_type": ctype if ctype in ("line", "step", "dot", "area", "bar") else "line",
+                        "chart_type": ctypes[0],
+                        "chart_types": ctypes,
                         "line_style": l_style,
                         "y_axis": y_ax,
                         "color": active_palette[len(configured_series) % len(active_palette)],
@@ -1004,6 +1006,7 @@ def _render_timeseries_svg(
                         "col_idx": col_i,
                         "label": col,
                         "chart_type": "line",
+                        "chart_types": ["line"],
                         "line_style": "solid",
                         "y_axis": "left",
                         "color": active_palette[len(configured_series) % len(active_palette)],
@@ -1045,13 +1048,14 @@ def _render_timeseries_svg(
         pts = sorted(series_points[s["field"]], key=lambda x: x[0])
         if not pts:
             continue
+        ctypes = s.get("chart_types") or [s["chart_type"]]
         resolved_series.append(
             {
                 "label": s["label"],
                 "color": s["color"],
-                "chart_type": s["chart_type"],
-                "chart_types": [s["chart_type"]],
-                "chart_types_set": {s["chart_type"]},
+                "chart_type": ctypes[0],
+                "chart_types": ctypes,
+                "chart_types_set": set(ctypes),
                 "line_style": s.get("line_style", "solid"),
                 "y_axis": s.get("y_axis", "left"),
                 "points": pts,
@@ -1091,12 +1095,14 @@ def _compute_custom_chart_cache_key(
     raw_series = block_data.get("series") or []
     normalized_series = []
     for s in raw_series:
+        ctypes = extract_series_chart_types(s)
         if isinstance(s, dict):
             normalized_series.append(
                 {
                     "field": str(s.get("field") or ""),
                     "label": str(s.get("label") or ""),
-                    "chart_type": str(s.get("chart_type") or "line"),
+                    "chart_type": ctypes[0],
+                    "chart_types": ctypes,
                     "line_style": "dashed" if str(s.get("line_style") or "solid").strip().lower() == "dashed" else "solid",
                     "enabled": bool(s.get("enabled", True)),
                     "y_axis": "right" if str(s.get("y_axis") or "left").strip().lower() == "right" else "left",
@@ -1107,7 +1113,8 @@ def _compute_custom_chart_cache_key(
                 {
                     "field": str(getattr(s, "field", "") or ""),
                     "label": str(getattr(s, "label", "") or ""),
-                    "chart_type": str(getattr(s, "chart_type", "line") or "line"),
+                    "chart_type": ctypes[0],
+                    "chart_types": ctypes,
                     "line_style": "dashed" if str(getattr(s, "line_style", "solid") or "solid").strip().lower() == "dashed" else "solid",
                     "enabled": bool(getattr(s, "enabled", True)),
                     "y_axis": "right" if str(getattr(s, "y_axis", "left") or "left").strip().lower() == "right" else "left",

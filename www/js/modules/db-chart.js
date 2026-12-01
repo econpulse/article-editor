@@ -569,50 +569,10 @@
         tickerInp.placeholder = "Ticker suchen (z.B. SMI)";
         tickerInp.value = sItem.ticker || "";
 
-        const typeTogglesWrap = document.createElement("div");
-        typeTogglesWrap.className = "db-series-type-toggles";
-        [
-          { val: "line", label: "Line", title: "Linie (kombinierbar mit Dot, Area etc.)" },
-          { val: "step", label: "Step", title: "Stufenlinie (kombinierbar mit Area, Dot etc.)" },
-          { val: "dot", label: "Dot", title: "Datenpunkte (kombinierbar mit Line, Step, Area, Bar)" },
-          { val: "area", label: "Area", title: "Fläche (kombinierbar mit Line, Step, Dot)" },
-          { val: "bar", label: "Bar", title: "Gruppierte Balken" },
-          { val: "stacked_bar", label: "Stacked", title: "Gestapelte Balken" },
-        ].forEach(function (optInfo) {
-          const tBtn = document.createElement("button");
-          tBtn.type = "button";
-          const isActive = sItem.chart_types.indexOf(optInfo.val) !== -1;
-          tBtn.className = "db-type-toggle-btn" + (isActive ? " active" : "");
-          tBtn.textContent = optInfo.label;
-          tBtn.title = optInfo.title;
-          tBtn.addEventListener("click", function () {
-            const cur = Array.isArray(sItem.chart_types)
-              ? sItem.chart_types.slice()
-              : [sItem.chart_type || "line"];
-            const existingIdx = cur.indexOf(optInfo.val);
-            if (existingIdx !== -1) {
-              // Mindestens ein Typ muss pro Zeitreihe aktiv bleiben
-              if (cur.length > 1) {
-                cur.splice(existingIdx, 1);
-              }
-            } else {
-              // Bar & Stacked Bar schliessen sich innerhalb derselben Zeitreihe gegenseitig aus
-              if (optInfo.val === "bar") {
-                const sbIdx = cur.indexOf("stacked_bar");
-                if (sbIdx !== -1) cur.splice(sbIdx, 1);
-              } else if (optInfo.val === "stacked_bar") {
-                const bIdx = cur.indexOf("bar");
-                if (bIdx !== -1) cur.splice(bIdx, 1);
-              }
-              cur.push(optInfo.val);
-            }
-            sItem.chart_types = cur;
-            sItem.chart_type = cur[0];
-            renderSeriesRows();
-            requestDbChartPreview(blk, true);
-            markDirty();
-          });
-          typeTogglesWrap.appendChild(tBtn);
+        const typeTogglesWrap = E.createSeriesTypeToggles(sItem, function () {
+          renderSeriesRows();
+          requestDbChartPreview(blk, true);
+          markDirty();
         });
 
         const labelInp = document.createElement("input");

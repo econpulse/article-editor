@@ -48,6 +48,27 @@ CHART_PALETTES: dict[str, dict[str, Any]] = {
 
 VALID_CHART_TYPES = ("line", "step", "dot", "area", "bar", "stacked_bar")
 
+
+def extract_series_chart_types(item: Any) -> list[str]:
+    """Extrahiert eine bereinigte Liste gültiger Chart-Typen aus einem Serien-Dict oder -Modell."""
+    if isinstance(item, dict):
+        raw_multi = item.get("chart_types")
+        single = str(item.get("chart_type") or "line").strip()
+    else:
+        raw_multi = getattr(item, "chart_types", None)
+        single = str(getattr(item, "chart_type", "line") or "line").strip()
+
+    cleaned: list[str] = []
+    if isinstance(raw_multi, (list, tuple)):
+        for t in raw_multi:
+            ts = str(t).strip()
+            if ts in VALID_CHART_TYPES and ts not in cleaned:
+                cleaned.append(ts)
+
+    if not cleaned:
+        cleaned = [single if single in VALID_CHART_TYPES else "line"]
+    return cleaned
+
 FONT_WEIGHT_BODY = "300"
 FONT_WEIGHT_HEADING = "500"
 
