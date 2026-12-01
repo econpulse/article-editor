@@ -536,7 +536,7 @@ def save_article(
     und führt bei parallelen Änderungen automatisch einen 3-Wege-Merge auf Block- und
     Metadaten-Ebene durch, sodass keine Änderungen verloren gehen.
     """
-    from sqlalchemy.exc import IntegrityError
+    from sqlalchemy.exc import IntegrityError, OperationalError
 
     max_attempts = 5
     for attempt in range(1, max_attempts + 1):
@@ -690,7 +690,8 @@ def save_article(
                             note=revision_note or "Manueller Snapshot",
                         )
                         session.add(rev)
-        except IntegrityError:
+        except (IntegrityError, OperationalError) as exc:
+            logger.warning("Transiente DB-Konkurrenz beim Speichern von %s (Versuch %d/%d): %s", doc.id, attempt, max_attempts, exc)
             retry_needed = True
 
         if retry_needed:

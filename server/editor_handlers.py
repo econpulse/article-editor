@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import binascii
 import logging
 from shiny import Inputs, Outputs, Session, reactive, ui
 
@@ -33,9 +34,10 @@ from server.collab import (
     set_peer_preview_mode,
     transfer_block_lock,
 )
-from server.state import SessionState
+from server.state import SessionState, guard_async_effect
 
 logger = logging.getLogger("lukb_cms.editor_handlers")
+_MAX_UPLOAD_BYTES = 15 * 1024 * 1024  # 15 MB Raw-Limit für hochgeladene Grafiken
 
 
 def register_editor_handlers(
@@ -49,18 +51,31 @@ def register_editor_handlers(
     # Upload einer Grafikdatei (SVG, PNG, JPG) in die MSSQL-Datenbank
     @reactive.effect
     @reactive.event(input.lukb_upload_asset)
+    @guard_async_effect(logger, "Grafik-Upload", state)
     async def _on_upload_asset() -> None:
         payload = input.lukb_upload_asset()
         if not isinstance(payload, dict):
             return
         aid = payload.get("article_id") or state.current_article_id.get()
         if not aid or not await asyncio.to_thread(state.can_access_article, aid, "edit"):
-            ui.notification_show("Keine Bearbeitungsberechtigung für diesen Artikel.", type="warning", duration=4)
+            state.notify("Keine Bearbeitungsberechtigung für diesen Artikel.", type="warning", duration=4)
             return
-        b64_str = payload.get("base64_data", "")
+        b64_str = str(payload.get("base64_data", "") or "").strip()
         if not b64_str:
             return
-        raw_bytes = base64.b64decode(b64_str)
+        if "," in b64_str and b64_str.lower().startswith("data:"):
+            b64_str = b64_str.split(",", 1)[1].strip()
+        if len(b64_str) > int(_MAX_UPLOAD_BYTES * 1.4):
+            state.notify("Datei ist zu gross (maximal 15 MB erlaubt).", type="warning", duration=5)
+            return
+        try:
+            raw_bytes = base64.b64decode(b64_str, validate=True)
+        except (ValueError, binascii.Error):
+            state.notify("Ungültige Bilddaten beim Upload (Base64-Fehler).", type="warning", duration=5)
+            return
+        if not raw_bytes or len(raw_bytes) > _MAX_UPLOAD_BYTES:
+            state.notify("Datei ist leer oder überschreitet das Limit von 15 MB.", type="warning", duration=5)
+            return
         try:
             await asyncio.to_thread(
                 save_asset,
@@ -71,13 +86,18 @@ def register_editor_handlers(
                 asset_id=payload.get("asset_id"),
             )
         except PermissionError as exc:
-            ui.notification_show(str(exc), type="warning", duration=5)
+            state.notify(str(exc), type="warning", duration=5)
+            return
+        except Exception as exc:
+            logger.exception("Fehler beim Speichern des Assets")
+            state.notify(f"Asset konnte nicht gespeichert werden: {exc}", type="error", duration=5)
             return
         await state.send_active_preview(respect_auto_preview=True)
 
     # Live-Fokus-Meldung eines Autors (welcher Block / welches Feld wird gerade editiert?)
     @reactive.effect
     @reactive.event(input.lukb_collab_focus)
+    @guard_async_effect(logger, "Fokus-Presence", state)
     async def _on_collab_focus() -> None:
         payload = input.lukb_collab_focus()
         if not isinstance(payload, dict):
@@ -93,13 +113,14 @@ def register_editor_handlers(
     # Soft-Lock für einen Block aktiv übernehmen
     @reactive.effect
     @reactive.event(input.lukb_request_block_lock)
+    @guard_async_effect(logger, "Block-Sperre", state)
     async def _on_request_block_lock() -> None:
         payload = input.lukb_request_block_lock()
         if not isinstance(payload, dict):
             return
         cur_aid = state.current_article_id.get()
         if not cur_aid or not await asyncio.to_thread(state.can_access_article, cur_aid, "edit"):
-            ui.notification_show("Keine Bearbeitungsberechtigung für diesen Artikel.", type="warning", duration=4)
+            state.notify("Keine Bearbeitungsberechtigung für diesen Artikel.", type="warning", duration=4)
             return
         block_id = str(payload.get("block_id", "")).strip()
         if block_id:
@@ -108,16 +129,17 @@ def register_editor_handlers(
     # Revisions-Historie für aktuellen Artikel laden
     @reactive.effect
     @reactive.event(input.lukb_open_revisions)
+    @guard_async_effect(logger, "Revisions-Historie", state)
     async def _on_open_revisions() -> None:
         aid = state.current_article_id.get()
         if not aid:
             return
         if not await asyncio.to_thread(state.can_access_article, aid, "read"):
-            ui.notification_show("Keine Berechtigung für die Revisions-Historie.", type="warning", duration=4)
+            state.notify("Keine Berechtigung für die Revisions-Historie.", type="warning", duration=4)
             return
         revs = await asyncio.to_thread(list_article_revisions, aid, 40)
         doc = state.current_doc.get()
-        await session.send_custom_message(
+        await state.safe_send(
             "lukb_revisions_list",
             {
                 "article_id": aid,
@@ -214,7 +236,7 @@ def register_editor_handlers(
                 preserve_db_status=True,
             )
             merged_doc = save_info.pop("doc_obj", None) or ArticleDocument.model_validate(save_info["article"])
-            state.current_article_id.set(merged_doc.id)
+            state.sync_active_article_id(merged_doc.id)
             state.current_doc.set(merged_doc)
 
             known_asset_ids = payload.get("known_asset_ids")
@@ -232,7 +254,7 @@ def register_editor_handlers(
             save_info["publish_sync"] = pub_sync
             if payload.get("client_edit_seq") is not None:
                 save_info["client_edit_seq"] = payload.get("client_edit_seq")
-            await session.send_custom_message("lukb_autosave_ack", save_info)
+            await state.safe_send("lukb_autosave_ack", save_info)
 
             # Sidebar-Refresh nur ausführen, wenn Titel, Status, Kategorie oder Revisions-Snapshot geändert wurden
             meta_changed = False
@@ -287,4 +309,4 @@ def register_editor_handlers(
             )
         except Exception as exc:
             logger.exception("Fehler beim Speichern des Artikels")
-            ui.notification_show(f"Speicherfehler: {exc}", type="error")
+            state.notify(f"Speicherfehler: {exc}", type="error")

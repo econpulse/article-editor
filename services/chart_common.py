@@ -458,11 +458,17 @@ def parse_flexible_date(val: Any) -> date | None:
     m_q1 = re.match(r"^(\d{4})[- /]?[Qq]([1-4])$", s)
     if m_q1:
         y, q = int(m_q1.group(1)), int(m_q1.group(2))
-        return date(y, (q - 1) * 3 + 1, 1)
+        try:
+            return date(y, (q - 1) * 3 + 1, 1)
+        except ValueError:
+            return None
     m_q2 = re.match(r"^[Qq]([1-4])[- /]?(\d{4})$", s)
     if m_q2:
         q, y = int(m_q2.group(1)), int(m_q2.group(2))
-        return date(y, (q - 1) * 3 + 1, 1)
+        try:
+            return date(y, (q - 1) * 3 + 1, 1)
+        except ValueError:
+            return None
 
     if re.match(r"^\d{4}$", s):
         try:
@@ -554,6 +560,8 @@ def _compute_aligned_nice_ticks(
     horizontalen Gitterlinien der linken Y-Achse liegt.
     """
     n_int = max(1, int(interval_count))
+    if math.isnan(min_val) or math.isnan(max_val) or math.isinf(min_val) or math.isinf(max_val):
+        min_val, max_val = 0.0, 100.0
     if min_val > max_val:
         min_val, max_val = max_val, min_val
     if math.isclose(min_val, max_val, abs_tol=1e-9):

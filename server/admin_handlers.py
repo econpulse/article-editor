@@ -26,7 +26,7 @@ from database.permissions import (
     transfer_article_ownership,
 )
 from server.collab import broadcast_article_list_to_all, broadcast_article_sync, enforce_article_access_revoked
-from server.state import SessionState
+from server.state import SessionState, guard_async_effect, guard_async_ui, safe_notify, safe_session_send
 from services.publication_service import (
     approve_article_revision,
     get_admin_publication_overview,
@@ -82,6 +82,7 @@ def register_admin_handlers(
             opts.append(ui.tags.option(value=uid, label=label))
         return ui.tags.datalist(*opts, id=datalist_id)
 
+    @guard_async_ui(logger, "Dokument-Berechtigungen")
     async def _render_doc_permissions_panel() -> ui.Tag:
         aid = state.current_article_id.get()
         _ = perm_refresh_tick.get() if perm_refresh_tick is not None else 0
@@ -191,6 +192,7 @@ def register_admin_handlers(
 
     @reactive.effect
     @reactive.event(input.btn_doc_perm_grant)
+    @guard_async_effect(logger, "Berechtigung zuweisen", state)
     async def _on_doc_perm_grant() -> None:
         aid = state.current_article_id.get()
         doc = state.current_doc.get()
@@ -208,6 +210,7 @@ def register_admin_handlers(
 
     @reactive.effect
     @reactive.event(input.lukb_doc_perm_revoke)
+    @guard_async_effect(logger, "Berechtigung entziehen", state)
     async def _on_doc_perm_revoke() -> None:
         payload = input.lukb_doc_perm_revoke()
         if not isinstance(payload, dict):
@@ -226,6 +229,7 @@ def register_admin_handlers(
         _bump_perm_refresh()
         ui.notification_show(f"Zugriff für {target_uid} entzogen.", type="message", duration=3)
 
+    @guard_async_ui(logger, "Freigabe-Dialog")
     async def _render_share_modal_perms() -> ui.Tag:
         aid = state.current_article_id.get()
         _ = perm_refresh_tick.get() if perm_refresh_tick is not None else 0
@@ -347,6 +351,7 @@ def register_admin_handlers(
 
     @reactive.effect
     @reactive.event(input.lukb_open_share_modal)
+    @guard_async_effect(logger, "Freigabe-Dialog öffnen", state)
     async def _on_open_share_modal() -> None:
         aid = state.current_article_id.get()
         doc = state.current_doc.get()
@@ -363,6 +368,7 @@ def register_admin_handlers(
 
     @reactive.effect
     @reactive.event(input.btn_share_grant)
+    @guard_async_effect(logger, "Berechtigung speichern", state)
     async def _on_share_grant() -> None:
         aid = state.current_article_id.get()
         doc = state.current_doc.get()
@@ -380,6 +386,7 @@ def register_admin_handlers(
 
     @reactive.effect
     @reactive.event(input.lukb_perm_revoke)
+    @guard_async_effect(logger, "Berechtigung entziehen", state)
     async def _on_perm_revoke() -> None:
         payload = input.lukb_perm_revoke()
         if not isinstance(payload, dict):
@@ -497,6 +504,7 @@ def register_admin_handlers(
 
     @reactive.effect
     @reactive.event(input.lukb_open_review_assignments)
+    @guard_async_effect(logger, "Prüfaufträge öffnen", state)
     async def _on_open_review_assignments() -> None:
         if not state.is_authenticated:
             ui.notification_show("Bitte melden Sie sich mit Ihrem Connect-Konto an.", type="warning", duration=4)
@@ -505,21 +513,25 @@ def register_admin_handlers(
 
     @reactive.effect
     @reactive.event(input.lukb_view_review_revision)
+    @guard_async_effect(logger, "Prüfrevision anzeigen", state)
     async def _on_view_review_revision() -> None:
         if not state.is_authenticated:
-            ui.notification_show("Bitte melden Sie sich mit Ihrem Connect-Konto an.", type="warning", duration=4)
+            state.notify("Bitte melden Sie sich mit Ihrem Connect-Konto an.", type="warning", duration=4)
             return
         payload = input.lukb_view_review_revision()
         if not isinstance(payload, dict):
             return
         aid = str(payload.get("article_id") or "").strip()
-        rev_id = payload.get("revision_id")
-        if not aid or not rev_id:
+        try:
+            rev_id_int_in = int(payload.get("revision_id"))
+        except (TypeError, ValueError):
+            return
+        if not aid or rev_id_int_in <= 0:
             return
         if not await asyncio.to_thread(state.can_access_article, aid, "review", allow_admin_override=True):
-            ui.notification_show("Keine Prüfberechtigung für diesen Artikel.", type="warning", duration=5)
+            state.notify("Keine Prüfberechtigung für diesen Artikel.", type="warning", duration=5)
             return
-        rev_info = await asyncio.to_thread(get_article_revision_for_review, aid, int(rev_id))
+        rev_info = await asyncio.to_thread(get_article_revision_for_review, aid, rev_id_int_in)
         if not rev_info:
             ui.notification_show("Eingereichte Revision konnte nicht geladen werden.", type="warning", duration=4)
             return
@@ -574,21 +586,25 @@ def register_admin_handlers(
 
     @reactive.effect
     @reactive.event(input.lukb_approve_review_revision)
+    @guard_async_effect(logger, "Revision freigeben", state)
     async def _on_approve_review_revision() -> None:
         if not state.is_authenticated:
-            ui.notification_show("Bitte melden Sie sich mit Ihrem Connect-Konto an.", type="warning", duration=4)
+            state.notify("Bitte melden Sie sich mit Ihrem Connect-Konto an.", type="warning", duration=4)
             return
         payload = input.lukb_approve_review_revision()
         if not isinstance(payload, dict):
             return
         aid = str(payload.get("article_id") or "").strip()
-        rev_id = payload.get("revision_id")
-        if not aid or not rev_id:
+        try:
+            rev_id = int(payload.get("revision_id"))
+        except (TypeError, ValueError):
+            return
+        if not aid or rev_id <= 0:
             return
         if not await asyncio.to_thread(state.can_access_article, aid, "review", allow_admin_override=True):
-            ui.notification_show("Keine Prüfberechtigung für diesen Artikel.", type="warning", duration=5)
+            state.notify("Keine Prüfberechtigung für diesen Artikel.", type="warning", duration=5)
             return
-        res = await asyncio.to_thread(approve_article_revision, aid, int(rev_id), state.current_user_id)
+        res = await asyncio.to_thread(approve_article_revision, aid, rev_id, state.current_user_id)
         if not res.get("success"):
             ui.notification_show(res.get("error", "Freigabe fehlgeschlagen."), type="warning", duration=6)
             return
@@ -616,6 +632,7 @@ def register_admin_handlers(
             pass
         return search_q, only_orphans
 
+    @guard_async_ui(logger, "Admin-Artikeltabelle")
     async def _render_admin_articles_table() -> ui.Tag:
         tick = admin_refresh_tick.get() if admin_refresh_tick is not None else 0
         if tick <= 0:
@@ -666,6 +683,7 @@ def register_admin_handlers(
             style="max-height:220px;overflow-y:auto;border:1px solid #D6DEE8;border-radius:6px;margin-bottom:12px;",
         )
 
+    @guard_async_ui(logger, "Admin-Benutzertabelle")
     async def _render_admin_users_table() -> ui.Tag:
         tick = admin_refresh_tick.get() if admin_refresh_tick is not None else 0
         if tick <= 0:
@@ -765,6 +783,7 @@ def register_admin_handlers(
             ),
         )
 
+    @guard_async_ui(logger, "Admin-Publikationsprotokoll")
     async def _render_admin_publications_audit() -> ui.Tag:
         tick = admin_refresh_tick.get() if admin_refresh_tick is not None else 0
         if tick <= 0:
@@ -899,34 +918,42 @@ def register_admin_handlers(
 
     async def _show_admin_dashboard(active_tab: str = "articles") -> None:
         if not await asyncio.to_thread(is_global_admin, state.current_user_id):
-            ui.notification_show("Nur Administratoren haben Zugriff auf das Admin-Dashboard.", type="warning", duration=5)
+            safe_notify(state, "Nur Administratoren haben Zugriff auf das Admin-Dashboard.", type="warning", duration=5)
             return
 
         _bump_admin_refresh()
-        await session.send_custom_message(
+        await safe_session_send(
+            state,
+            session,
             "lukb_admin_modal",
             {"open": True, "tab": "audit" if active_tab == "audit" else "articles"},
         )
 
     @reactive.effect
     @reactive.event(input.lukb_open_admin_dashboard)
+    @guard_async_effect(logger, "Admin-Dashboard öffnen", state)
     async def _on_open_admin_dashboard() -> None:
         await _show_admin_dashboard("articles")
 
     @reactive.effect
     @reactive.event(input.btn_admin_refresh)
+    @guard_async_effect(logger, "Admin-Dashboard aktualisieren", state)
     async def _on_refresh_admin_dashboard() -> None:
         _bump_admin_refresh()
 
     @reactive.effect
     @reactive.event(input.lukb_admin_select_article_for_assign)
     def _on_admin_select_article() -> None:
-        aid = input.lukb_admin_select_article_for_assign()
-        if aid:
-            ui.update_text("admin_assign_article_id", value=str(aid))
+        try:
+            aid = input.lukb_admin_select_article_for_assign()
+            if aid:
+                ui.update_text("admin_assign_article_id", value=str(aid))
+        except Exception as exc:
+            logger.exception("Fehler in _on_admin_select_article: %s", exc)
 
     @reactive.effect
     @reactive.event(input.btn_admin_apply_article_perm)
+    @guard_async_effect(logger, "Admin-Artikelzuordnung", state)
     async def _on_admin_apply_article_perm() -> None:
         if not await asyncio.to_thread(is_global_admin, state.current_user_id):
             return
@@ -956,6 +983,7 @@ def register_admin_handlers(
 
     @reactive.effect
     @reactive.event(input.lukb_admin_select_user_for_role)
+    @guard_async_effect(logger, "Admin-Benutzerauswahl", state)
     async def _on_admin_select_user_for_role() -> None:
         if not await asyncio.to_thread(is_global_admin, state.current_user_id):
             return
@@ -976,6 +1004,7 @@ def register_admin_handlers(
 
     @reactive.effect
     @reactive.event(input.btn_admin_save_user_role)
+    @guard_async_effect(logger, "Admin-Rolle speichern", state)
     async def _on_admin_save_user_role() -> None:
         if not await asyncio.to_thread(is_global_admin, state.current_user_id):
             return
@@ -1000,6 +1029,7 @@ def register_admin_handlers(
 
     @reactive.effect
     @reactive.event(input.lukb_admin_toggle_user_active)
+    @guard_async_effect(logger, "Admin-Benutzerstatus", state)
     async def _on_admin_toggle_user_active() -> None:
         if not await asyncio.to_thread(is_global_admin, state.current_user_id):
             return
@@ -1026,6 +1056,7 @@ def register_admin_handlers(
 
     @reactive.effect
     @reactive.event(input.lukb_admin_delete_user)
+    @guard_async_effect(logger, "Admin-Benutzer löschen", state)
     async def _on_admin_delete_user() -> None:
         if not await asyncio.to_thread(is_global_admin, state.current_user_id):
             return
@@ -1045,30 +1076,38 @@ def register_admin_handlers(
 
     @reactive.effect
     @reactive.event(input.lukb_admin_poll_job)
+    @guard_async_effect(logger, "Publikationsauftrag prüfen", state)
     async def _on_admin_poll_job() -> None:
         if not await asyncio.to_thread(is_global_admin, state.current_user_id):
             return
-        job_id = input.lukb_admin_poll_job()
-        if not job_id:
+        try:
+            job_id = int(input.lukb_admin_poll_job())
+        except (TypeError, ValueError):
             return
-        res = await asyncio.to_thread(poll_publication_job, int(job_id))
+        if job_id <= 0:
+            return
+        res = await asyncio.to_thread(poll_publication_job, job_id)
         _bump_admin_refresh()
         if res.get("success"):
-            ui.notification_show(f"Auftrag #{job_id} erfolgreich abgeschlossen.", type="message", duration=4)
+            state.notify(f"Auftrag #{job_id} erfolgreich abgeschlossen.", type="message", duration=4)
         else:
-            ui.notification_show(res.get("error", f"Auftrag #{job_id}: {res.get('state')}"), type="warning", duration=5)
+            state.notify(res.get("error", f"Auftrag #{job_id}: {res.get('state')}"), type="warning", duration=5)
 
     @reactive.effect
     @reactive.event(input.lukb_admin_retry_job)
+    @guard_async_effect(logger, "Publikationsauftrag wiederholen", state)
     async def _on_admin_retry_job() -> None:
         if not await asyncio.to_thread(is_global_admin, state.current_user_id):
             return
-        job_id = input.lukb_admin_retry_job()
-        if not job_id:
+        try:
+            job_id = int(input.lukb_admin_retry_job())
+        except (TypeError, ValueError):
             return
-        res = await asyncio.to_thread(retry_publication_job, int(job_id), state.current_user_id)
+        if job_id <= 0:
+            return
+        res = await asyncio.to_thread(retry_publication_job, job_id, state.current_user_id)
         _bump_admin_refresh()
         if res.get("success"):
-            ui.notification_show(f"Auftrag #{job_id} erfolgreich wiederholt.", type="message", duration=4)
+            state.notify(f"Auftrag #{job_id} erfolgreich wiederholt.", type="message", duration=4)
         else:
-            ui.notification_show(res.get("error", "Wiederholung fehlgeschlagen"), type="warning", duration=5)
+            state.notify(res.get("error", "Wiederholung fehlgeschlagen"), type="warning", duration=5)

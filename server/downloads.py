@@ -5,10 +5,14 @@ Bereitstellung von Typst-PDF, Word (DOCX), Web-HTML und Posit Connect Deploy-Bun
 
 from __future__ import annotations
 
+import asyncio
 from datetime import datetime
+import logging
 import re
+from pathlib import Path
 from typing import Callable
 from shiny import Outputs, render
+from starlette.exceptions import HTTPException
 
 from config import can_publish, is_global_admin
 from database.permissions import check_article_permission
@@ -19,6 +23,8 @@ from services.renderer import (
     render_pdf_bytes,
     render_web_html,
 )
+
+logger = logging.getLogger("lukb_cms.downloads")
 
 
 def slugify_filename(title: str) -> str:
@@ -51,9 +57,18 @@ def register_download_handlers(
         if get_current_user is not None:
             uid = get_current_user()
             if not (can_publish(uid) or is_global_admin(uid)):
-                return
-        bundle_path = create_connect_bundle()
-        return str(bundle_path)
+                raise HTTPException(status_code=403, detail="Keine Berechtigung für den Portal-Bundle-Download.")
+
+        async def _stream_bundle():
+            try:
+                bundle_path = await asyncio.to_thread(create_connect_bundle)
+                data = await asyncio.to_thread(Path(bundle_path).read_bytes)
+                yield data
+            except Exception as exc:
+                logger.exception("Fehler beim Erstellen des Portal-Bundles: %s", exc)
+                yield b""
+
+        return _stream_bundle()
 
     # Word-Export (.docx) via python-docx
     @render.download_button(
@@ -62,9 +77,17 @@ def register_download_handlers(
     )
     def download_docx():
         doc = get_current_doc()
-        if not _has_article_read(doc):
-            return
-        yield render_docx_bytes(doc)
+        if doc is None or not _has_article_read(doc):
+            raise HTTPException(status_code=403, detail="Kein Zugriff auf diesen Artikel.")
+
+        async def _stream_docx():
+            try:
+                yield await asyncio.to_thread(render_docx_bytes, doc)
+            except Exception as exc:
+                logger.exception("Fehler beim DOCX-Export (%s): %s", doc.id, exc)
+                yield b""
+
+        return _stream_docx()
 
     # PDF-Export via Typst
     @render.download_button(
@@ -73,9 +96,17 @@ def register_download_handlers(
     )
     def download_pdf():
         doc = get_current_doc()
-        if not _has_article_read(doc):
-            return
-        yield render_pdf_bytes(doc)
+        if doc is None or not _has_article_read(doc):
+            raise HTTPException(status_code=403, detail="Kein Zugriff auf diesen Artikel.")
+
+        async def _stream_pdf():
+            try:
+                yield await asyncio.to_thread(render_pdf_bytes, doc)
+            except Exception as exc:
+                logger.exception("Fehler beim PDF-Export (%s): %s", doc.id, exc)
+                yield b""
+
+        return _stream_pdf()
 
     # Web-HTML-Export via Jinja2
     @render.download_button(
@@ -84,6 +115,15 @@ def register_download_handlers(
     )
     def download_html():
         doc = get_current_doc()
-        if not _has_article_read(doc):
-            return
-        yield render_web_html(doc).encode("utf-8")
+        if doc is None or not _has_article_read(doc):
+            raise HTTPException(status_code=403, detail="Kein Zugriff auf diesen Artikel.")
+
+        async def _stream_html():
+            try:
+                html_str = await asyncio.to_thread(render_web_html, doc)
+                yield html_str.encode("utf-8")
+            except Exception as exc:
+                logger.exception("Fehler beim HTML-Export (%s): %s", doc.id, exc)
+                yield b""
+
+        return _stream_html()

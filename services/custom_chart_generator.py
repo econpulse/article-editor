@@ -16,6 +16,7 @@ import hashlib
 import html
 import io
 import json
+import logging
 import math
 import re
 from datetime import date
@@ -1079,6 +1080,7 @@ def _render_timeseries_svg(
     )
 
 
+_logger = logging.getLogger("lukb_cms.custom_chart_generator")
 _CUSTOM_CHART_SVG_CACHE = ThreadSafeSvgCache(max_size=256)
 
 
@@ -1171,31 +1173,39 @@ def generate_custom_chart_svg(
     if cached_svg is not None:
         return cached_svg
 
-    raw_tsv = str(block_data.get("raw_tsv") or "").strip()
-    has_header = bool(block_data.get("has_header", True))
+    try:
+        raw_tsv = str(block_data.get("raw_tsv") or "").strip()
+        has_header = bool(block_data.get("has_header", True))
 
-    # Daten parsen (entweder neu aus raw_tsv oder aus vorab gespeicherten Feldern)
-    if raw_tsv:
-        columns, rows = parse_wide_tsv_data(raw_tsv, has_header=has_header)
-    else:
-        columns = list(block_data.get("data_columns") or [])
-        rows = list(block_data.get("data_rows") or [])
+        # Daten parsen (entweder neu aus raw_tsv oder aus vorab gespeicherten Feldern)
+        if raw_tsv:
+            columns, rows = parse_wide_tsv_data(raw_tsv, has_header=has_header)
+        else:
+            columns = list(block_data.get("data_columns") or [])
+            rows = list(block_data.get("data_rows") or [])
 
-    if not columns or not rows:
-        result_svg = _render_empty_state_svg(
-            "Keine Diagrammdaten vorhanden",
-            "Kopieren Sie Daten aus Excel oder einer Tabelle in den Zwischenablagen-Bereich.",
+        if not columns or not rows:
+            result_svg = _render_empty_state_svg(
+                "Keine Diagrammdaten vorhanden",
+                "Kopieren Sie Daten aus Excel oder einer Tabelle in den Zwischenablagen-Bereich.",
+                embed_fonts=embed_fonts,
+            )
+        else:
+            chart_type = str(block_data.get("chart_type") or "category_bar").strip().lower()
+            if chart_type in ("doughnut", "pie"):
+                result_svg = _render_doughnut_pie_svg(block_data, columns, rows, embed_fonts=embed_fonts)
+            elif chart_type == "timeseries":
+                result_svg = _render_timeseries_svg(block_data, columns, rows, embed_fonts=embed_fonts)
+            else:
+                # category_bar (Standard)
+                result_svg = _render_category_bar_svg(block_data, columns, rows, embed_fonts=embed_fonts)
+    except Exception as exc:
+        _logger.warning("Custom-Chart-Rendering fehlgeschlagen: %s", exc)
+        return _render_empty_state_svg(
+            "Diagramm konnte nicht gerendert werden",
+            "Bitte Datenformat und Einstellungen prüfen.",
             embed_fonts=embed_fonts,
         )
-    else:
-        chart_type = str(block_data.get("chart_type") or "category_bar").strip().lower()
-        if chart_type in ("doughnut", "pie"):
-            result_svg = _render_doughnut_pie_svg(block_data, columns, rows, embed_fonts=embed_fonts)
-        elif chart_type == "timeseries":
-            result_svg = _render_timeseries_svg(block_data, columns, rows, embed_fonts=embed_fonts)
-        else:
-            # category_bar (Standard)
-            result_svg = _render_category_bar_svg(block_data, columns, rows, embed_fonts=embed_fonts)
 
     _CUSTOM_CHART_SVG_CACHE.set(cache_key, result_svg)
     return result_svg

@@ -17,9 +17,11 @@ import io
 import json
 import logging
 import mimetypes
+import os
 import re
 import tempfile
 import threading
+import uuid
 from collections import OrderedDict
 from html.parser import HTMLParser
 from pathlib import Path
@@ -54,9 +56,10 @@ LUKB_LOGO_SVG_PATH = WWW_DIR / "img" / "LUKB-Logo.svg"
 TYPST_CACHE_DIR.mkdir(parents=True, exist_ok=True)
 
 _COMPILER_CACHE: dict[str, typst.Compiler] = {}
-_COMPILER_LOCK = threading.Lock()
+_COMPILER_LOCK = threading.RLock()
 _LOGO_PNG_CACHE: bytes | None = None
 _LOGO_DATA_URI_CACHE: str | None = None
+_LOGO_CACHE_LOCK = threading.Lock()
 _SVG_PNG_CACHE: OrderedDict[str, bytes] = OrderedDict()
 _SVG_PNG_CACHE_LOCK = threading.Lock()
 _SVG_PNG_CACHE_MAX_SIZE = 128
@@ -442,14 +445,35 @@ def render_block_chart_svg(
     return generate_custom_chart_svg(blk, embed_fonts=embed_fonts)
 
 
+def _atomic_write_bytes(path: Path, data: bytes) -> None:
+    """Schreibt Bytes atomar via Temp-Datei und os.replace, um Race Conditions im Cache zu vermeiden."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path = path.with_name(f".{path.name}.{uuid.uuid4().hex[:8]}.tmp")
+    try:
+        tmp_path.write_bytes(data)
+        os.replace(tmp_path, path)
+    finally:
+        if tmp_path.exists():
+            tmp_path.unlink(missing_ok=True)
+
+
+def _sanitize_asset_filename(asset_id: str, ext: str) -> str:
+    """Bereinigt eine Asset-ID für die sichere Verwendung als Dateiname ohne Path-Traversal."""
+    clean_id = re.sub(r"[^A-Za-z0-9._-]", "_", Path(str(asset_id or "asset")).name).lstrip(".")
+    if not clean_id:
+        clean_id = f"asset_{uuid.uuid4().hex[:8]}"
+    clean_ext = ext if ext.startswith(".") else f".{ext}"
+    return f"{clean_id}{clean_ext}"
+
+
 def _materialize_svg_asset(work_dir: Path, svg_markup: str, prefix: str = "chart_") -> str:
-    """Schreibt SVG-Markup unter deterministischem Content-Hash in `work_dir` (thread-safe)."""
+    """Schreibt SVG-Markup unter deterministischem Content-Hash atomar in `work_dir` (thread-safe)."""
     svg_bytes = svg_markup.encode("utf-8")
     digest = hashlib.sha256(svg_bytes).hexdigest()[:16]
     filename = f"{prefix}{digest}.svg"
     file_path = work_dir / filename
     if not file_path.exists():
-        file_path.write_bytes(svg_bytes)
+        _atomic_write_bytes(file_path, svg_bytes)
     return filename
 
 
@@ -528,11 +552,11 @@ def _prepare_typst_payload(
                         asset_record.get("mime_type", ""),
                         asset_record.get("filename", ""),
                     )
-                    asset_filename = f"{asset_id}{ext}"
+                    asset_filename = _sanitize_asset_filename(asset_id, ext)
                     asset_file_path = work_dir / asset_filename
                     asset_bytes = asset_record["data"]
                     if not asset_file_path.exists() or asset_file_path.read_bytes() != asset_bytes:
-                        asset_file_path.write_bytes(asset_bytes)
+                        _atomic_write_bytes(asset_file_path, asset_bytes)
                     resolved_rel_path = asset_filename
             bcopy["resolved_image"] = resolved_rel_path
 
@@ -568,11 +592,11 @@ def _prepare_typst_payload(
                             asset_record.get("mime_type", ""),
                             asset_record.get("filename", ""),
                         )
-                        asset_filename = f"{asset_id}{ext}"
+                        asset_filename = _sanitize_asset_filename(asset_id, ext)
                         asset_file_path = work_dir / asset_filename
                         asset_bytes = asset_record["data"]
                         if not asset_file_path.exists() or asset_file_path.read_bytes() != asset_bytes:
-                            asset_file_path.write_bytes(asset_bytes)
+                            _atomic_write_bytes(asset_file_path, asset_bytes)
                         resolved_rel_path = asset_filename
                 media_copy["resolved_image"] = resolved_rel_path
             elif mtype in ("db_chart", "custom_chart"):
@@ -598,7 +622,8 @@ def _prepare_typst_payload(
                     "num": escape_typst_text(it.get("num", "")),
                     "text": escape_typst_text(it.get("text", "")),
                 }
-                for it in blk.get("items", [])
+                for it in (blk.get("items") or [])
+                if isinstance(it, dict)
             ]
 
         elif btype == "glossary":
@@ -606,18 +631,21 @@ def _prepare_typst_payload(
             bcopy["title_typst"] = escape_typst_text(blk.get("title", "Glossar & Begriffserklärungen"))
             bcopy["items_typst"] = [
                 {
-                    "term": escape_typst_text(it["term"]),
-                    "definition": escape_typst_text(it["definition"]),
+                    "term": escape_typst_text(it.get("term", "")),
+                    "definition": escape_typst_text(it.get("definition", "")),
                 }
                 for it in all_items
+                if isinstance(it, dict)
             ]
 
         elif btype == "publications":
             bcopy["title_typst"] = escape_typst_text(blk.get("title", "Weitere Publikationen"))
             items_typst = []
-            for it in blk.get("items", []):
+            for it in (blk.get("items") or []):
+                if not isinstance(it, dict):
+                    continue
                 fmt_d = it.get("formatted_date") or it.get("date", "")
-                clean_t = it.get("clean_title") or it.get("title", "").strip().strip('"').strip('«').strip('»')
+                clean_t = it.get("clean_title") or str(it.get("title", "")).strip().strip('"').strip('«').strip('»')
                 items_typst.append({
                     "title": escape_typst_text(clean_t),
                     "subtitle": escape_typst_text(it.get("subtitle", "")),
@@ -676,40 +704,41 @@ def _ensure_typst_workspace(template_id: str) -> tuple[Path, Path]:
     und invalidiert bei Template-Änderungen den `typst.Compiler`-Cache.
     Gibt (work_typ, TYPST_CACHE_DIR) zurück.
     """
-    TYPST_CACHE_DIR.mkdir(parents=True, exist_ok=True)
-    common_changed = False
-    tpl_changed = False
+    with _COMPILER_LOCK:
+        TYPST_CACHE_DIR.mkdir(parents=True, exist_ok=True)
+        common_changed = False
+        tpl_changed = False
 
-    common_src = TEMPLATES_DIR / "_common"
-    if common_src.exists():
-        common_dst = TYPST_CACHE_DIR / "_common"
-        common_dst.mkdir(parents=True, exist_ok=True)
-        for src_file in common_src.glob("*.typ"):
-            dst_file = common_dst / src_file.name
-            if not dst_file.exists() or src_file.stat().st_mtime > dst_file.stat().st_mtime:
-                dst_file.write_bytes(src_file.read_bytes())
-                common_changed = True
+        common_src = TEMPLATES_DIR / "_common"
+        if common_src.exists():
+            common_dst = TYPST_CACHE_DIR / "_common"
+            common_dst.mkdir(parents=True, exist_ok=True)
+            for src_file in common_src.glob("*.typ"):
+                dst_file = common_dst / src_file.name
+                if not dst_file.exists() or src_file.stat().st_mtime > dst_file.stat().st_mtime:
+                    _atomic_write_bytes(dst_file, src_file.read_bytes())
+                    common_changed = True
 
-    template_path = _get_template_typ_path(template_id)
-    tpl_folder_name = template_path.parent.name
-    tpl_dst_dir = TYPST_CACHE_DIR / tpl_folder_name
-    tpl_dst_dir.mkdir(parents=True, exist_ok=True)
-    work_typ = tpl_dst_dir / "document.typ"
-    if not work_typ.exists() or template_path.stat().st_mtime > work_typ.stat().st_mtime:
-        work_typ.write_bytes(template_path.read_bytes())
-        tpl_changed = True
+        template_path = _get_template_typ_path(template_id)
+        tpl_folder_name = template_path.parent.name
+        tpl_dst_dir = TYPST_CACHE_DIR / tpl_folder_name
+        tpl_dst_dir.mkdir(parents=True, exist_ok=True)
+        work_typ = tpl_dst_dir / "document.typ"
+        if not work_typ.exists() or template_path.stat().st_mtime > work_typ.stat().st_mtime:
+            _atomic_write_bytes(work_typ, template_path.read_bytes())
+            tpl_changed = True
 
-    if LUKB_LOGO_SVG_PATH.exists():
-        logo_dst = TYPST_CACHE_DIR / "LUKB-Logo.svg"
-        if not logo_dst.exists() or LUKB_LOGO_SVG_PATH.stat().st_mtime > logo_dst.stat().st_mtime:
-            logo_dst.write_bytes(LUKB_LOGO_SVG_PATH.read_bytes())
+        if LUKB_LOGO_SVG_PATH.exists():
+            logo_dst = TYPST_CACHE_DIR / "LUKB-Logo.svg"
+            if not logo_dst.exists() or LUKB_LOGO_SVG_PATH.stat().st_mtime > logo_dst.stat().st_mtime:
+                _atomic_write_bytes(logo_dst, LUKB_LOGO_SVG_PATH.read_bytes())
 
-    if common_changed:
-        invalidate_compiler_cache()
-    elif tpl_changed:
-        invalidate_compiler_cache(template_id)
+        if common_changed:
+            invalidate_compiler_cache()
+        elif tpl_changed:
+            invalidate_compiler_cache(template_id)
 
-    return work_typ, TYPST_CACHE_DIR
+        return work_typ, TYPST_CACHE_DIR
 
 
 def _get_font_paths() -> list[Path]:
@@ -777,6 +806,8 @@ def render_pdf_bytes(doc: ArticleDocument, interactive_links: bool = False) -> b
     """Kompiliert ein ArticleDocument mit der aktuellsten Typst-Engine zu einem PDF (bytes)."""
     pdf_bytes = _compile_typst(doc, "pdf", interactive_links=interactive_links)
     if isinstance(pdf_bytes, list):
+        if not pdf_bytes:
+            raise RuntimeError("Typst lieferte kein PDF-Ergebnis.")
         return pdf_bytes[0]
     return pdf_bytes
 
@@ -996,10 +1027,11 @@ def render_web_html(doc: ArticleDocument) -> str:
     payload["blocks"] = _group_blocks_into_render_items(payload.get("blocks", []))
 
     global _LOGO_DATA_URI_CACHE
-    if _LOGO_DATA_URI_CACHE is None and LUKB_LOGO_SVG_PATH.exists():
-        b64_logo = base64.b64encode(LUKB_LOGO_SVG_PATH.read_bytes()).decode("ascii")
-        _LOGO_DATA_URI_CACHE = f"data:image/svg+xml;base64,{b64_logo}"
-    logo_data_uri = _LOGO_DATA_URI_CACHE or ""
+    with _LOGO_CACHE_LOCK:
+        if _LOGO_DATA_URI_CACHE is None and LUKB_LOGO_SVG_PATH.exists():
+            b64_logo = base64.b64encode(LUKB_LOGO_SVG_PATH.read_bytes()).decode("ascii")
+            _LOGO_DATA_URI_CACHE = f"data:image/svg+xml;base64,{b64_logo}"
+        logo_data_uri = _LOGO_DATA_URI_CACHE or ""
 
     tpl_name = f"{doc.template_id}/template.html.j2"
     try:
@@ -1220,11 +1252,12 @@ def _render_richtext_into_docx(
 def _get_cached_logo_png_bytes() -> bytes | None:
     """Rendert das statische LUKB-Logo einmalig als PNG für den Word-Export und cached es im Speicher."""
     global _LOGO_PNG_CACHE
-    if _LOGO_PNG_CACHE is None and LUKB_LOGO_SVG_PATH.exists():
-        _LOGO_PNG_CACHE = _svg_to_png_bytes(
-            LUKB_LOGO_SVG_PATH.read_text(encoding="utf-8"), ppi=200.0
-        )
-    return _LOGO_PNG_CACHE
+    with _LOGO_CACHE_LOCK:
+        if _LOGO_PNG_CACHE is None and LUKB_LOGO_SVG_PATH.exists():
+            _LOGO_PNG_CACHE = _svg_to_png_bytes(
+                LUKB_LOGO_SVG_PATH.read_text(encoding="utf-8"), ppi=200.0
+            )
+        return _LOGO_PNG_CACHE
 
 
 def render_docx_bytes(doc_model: ArticleDocument) -> bytes:
@@ -1820,7 +1853,8 @@ def render_docx_bytes(doc_model: ArticleDocument) -> bytes:
                             top_b = left_b = right_b = bot_b = 'w:val="single" w:sz="4" w:color="D6DEE8"'
 
                         _set_docx_cell_background(cell, bg_hex)
-                        _set_docx_cell_margins(cell, top=hdr_pad_y, bottom=hdr_pad_y, left=150, right=150)
+                        kpi_pad_y = 110
+                        _set_docx_cell_margins(cell, top=kpi_pad_y, bottom=kpi_pad_y, left=150, right=150)
                         tcPr = cell._tc.get_or_add_tcPr()
                         tcPr.append(parse_xml(
                             f'<w:tcBorders {nsdecls("w")}>'

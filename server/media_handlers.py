@@ -8,12 +8,13 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import json
 import logging
 from shiny import Inputs, Outputs, Session, reactive, ui
 
 from config import can_publish, is_global_admin
 from database.repository import get_asset
-from server.state import SessionState
+from server.state import SessionState, guard_async_effect
 from services.media_library import (
     approve_media_release,
     clone_shared_block_for_insert,
@@ -76,13 +77,17 @@ def register_media_handlers(
             )
 
             btns = []
+            aid_js = json.dumps(it["latest_asset_id"])
+            mid_js = json.dumps(it["media_id"])
+            title_js = json.dumps(it["title"])
+            source_js = json.dumps(it["source_text"])
             if it["approval_status"] != "revoked":
                 btns.append(
                     ui.tags.button(
                         f"Einfügen (v{it['latest_version']})",
                         type="button",
                         class_="btn-lukb btn-lukb-primary btn-lukb-sm",
-                        onclick=f"Shiny.setInputValue('lukb_media_insert', {{asset_id: '{it['latest_asset_id']}', title: {repr(it['title'])}, source: {repr(it['source_text'])}, ts: Date.now()}}, {{priority:'event'}});",
+                        onclick=f"Shiny.setInputValue('lukb_media_insert', {{asset_id: {aid_js}, title: {title_js}, source: {source_js}, ts: Date.now()}}, {{priority:'event'}});",
                     )
                 )
             if it["approval_status"] == "private":
@@ -91,7 +96,7 @@ def register_media_handlers(
                         "Zur Freigabe",
                         type="button",
                         class_="btn-lukb btn-lukb-ghost btn-lukb-sm",
-                        onclick=f"Shiny.setInputValue('lukb_media_request_release', '{it['media_id']}', {{priority:'event'}});",
+                        onclick=f"Shiny.setInputValue('lukb_media_request_release', {mid_js}, {{priority:'event'}});",
                     )
                 )
             if can_approve and it["approval_status"] in ("pending", "private"):
@@ -100,7 +105,7 @@ def register_media_handlers(
                         "Freigeben (Intern)",
                         type="button",
                         class_="btn-lukb btn-lukb-ghost btn-lukb-sm",
-                        onclick=f"Shiny.setInputValue('lukb_media_approve', {{media_id: '{it['media_id']}', channel: 'internal', ts: Date.now()}}, {{priority:'event'}});",
+                        onclick=f"Shiny.setInputValue('lukb_media_approve', {{media_id: {mid_js}, channel: 'internal', ts: Date.now()}}, {{priority:'event'}});",
                     )
                 )
                 btns.append(
@@ -108,7 +113,7 @@ def register_media_handlers(
                         "Freigeben (Extern)",
                         type="button",
                         class_="btn-lukb btn-lukb-success btn-lukb-sm",
-                        onclick=f"Shiny.setInputValue('lukb_media_approve', {{media_id: '{it['media_id']}', channel: 'external', ts: Date.now()}}, {{priority:'event'}});",
+                        onclick=f"Shiny.setInputValue('lukb_media_approve', {{media_id: {mid_js}, channel: 'external', ts: Date.now()}}, {{priority:'event'}});",
                     )
                 )
             if can_approve and it["approval_status"] == "approved":
@@ -117,7 +122,7 @@ def register_media_handlers(
                         "Widerrufen",
                         type="button",
                         class_="btn-lukb btn-lukb-danger btn-lukb-sm",
-                        onclick=f"Shiny.setInputValue('lukb_media_revoke', '{it['media_id']}', {{priority:'event'}});",
+                        onclick=f"Shiny.setInputValue('lukb_media_revoke', {mid_js}, {{priority:'event'}});",
                     )
                 )
 
@@ -197,29 +202,33 @@ def register_media_handlers(
 
     @reactive.effect
     @reactive.event(input.lukb_open_media_library)
+    @guard_async_effect(logger, "Mediathek öffnen", state)
     async def _on_open_media_library() -> None:
         await _show_media_modal(1)
 
     @reactive.effect
     @reactive.event(input.btn_media_search)
+    @guard_async_effect(logger, "Mediathek-Suche", state)
     async def _on_media_search() -> None:
         await _show_media_modal(1)
 
     @reactive.effect
     @reactive.event(input.lukb_media_request_release)
+    @guard_async_effect(logger, "Mediathek-Freigabe anfordern", state)
     async def _on_media_request_release() -> None:
         mid = str(input.lukb_media_request_release() or "").strip()
         if not mid:
             return
         res = await asyncio.to_thread(request_media_release, mid, state.current_user_id)
         if not res.get("success"):
-            ui.notification_show(res.get("error", "Fehler"), type="warning", duration=4)
+            state.notify(res.get("error", "Fehler"), type="warning", duration=4)
             return
         await _show_media_modal(1)
-        ui.notification_show("Freigabe für Mediathek-Eintrag angefordert.", type="message", duration=3)
+        state.notify("Freigabe für Mediathek-Eintrag angefordert.", type="message", duration=3)
 
     @reactive.effect
     @reactive.event(input.lukb_media_approve)
+    @guard_async_effect(logger, "Mediathek-Freigabe", state)
     async def _on_media_approve() -> None:
         payload = input.lukb_media_approve()
         if not isinstance(payload, dict):
@@ -228,24 +237,25 @@ def register_media_handlers(
         channel = str(payload.get("channel", "internal")).strip()
         res = await asyncio.to_thread(approve_media_release, mid, usage_channel=channel, user_id=state.current_user_id)
         if not res.get("success"):
-            ui.notification_show(res.get("error", "Fehler"), type="warning", duration=4)
+            state.notify(res.get("error", "Fehler"), type="warning", duration=4)
             return
         await _show_media_modal(1)
-        ui.notification_show(f"Mediathek-Eintrag für Kanal '{channel}' freigegeben.", type="message", duration=3)
+        state.notify(f"Mediathek-Eintrag für Kanal '{channel}' freigegeben.", type="message", duration=3)
 
     @reactive.effect
     @reactive.event(input.lukb_media_revoke)
+    @guard_async_effect(logger, "Mediathek-Widerruf", state)
     async def _on_media_revoke() -> None:
         mid = str(input.lukb_media_revoke() or "").strip()
         if not mid:
             return
         res = await asyncio.to_thread(revoke_media_release, mid, state.current_user_id)
         if not res.get("success"):
-            ui.notification_show(res.get("error", "Fehler"), type="warning", duration=4)
+            state.notify(res.get("error", "Fehler"), type="warning", duration=4)
             return
         usages = res.get("usages") or []
         await _show_media_modal(1)
-        ui.notification_show(
+        state.notify(
             f"Freigabe widerrufen. {len(usages)} bestehende Verwendung(en) zur Prüfung markiert.",
             type="warning",
             duration=6,
@@ -253,6 +263,7 @@ def register_media_handlers(
 
     @reactive.effect
     @reactive.event(input.lukb_media_insert)
+    @guard_async_effect(logger, "Mediathek-Einfügen", state)
     async def _on_media_insert() -> None:
         payload = input.lukb_media_insert()
         if not isinstance(payload, dict):
@@ -267,11 +278,11 @@ def register_media_handlers(
             target_article_id=state.current_article_id.get(),
         )
         if not res:
-            ui.notification_show("Asset konnte nicht geladen werden.", type="warning", duration=4)
+            state.notify("Asset konnte nicht geladen werden.", type="warning", duration=4)
             return
         ui.modal_remove()
         if res.get("kind") == "block":
-            await session.send_custom_message(
+            await state.safe_send(
                 "lukb_insert_media_block",
                 {
                     "block": res["block"],
@@ -279,7 +290,7 @@ def register_media_handlers(
                 },
             )
             return
-        await session.send_custom_message(
+        await state.safe_send(
             "lukb_insert_media_figure",
             {
                 "asset_id": res["asset_id"],
@@ -291,6 +302,7 @@ def register_media_handlers(
 
     @reactive.effect
     @reactive.event(input.lukb_sync_block_share)
+    @guard_async_effect(logger, "Mediathek-Sync", state)
     async def _on_sync_block_share() -> None:
         payload = input.lukb_sync_block_share()
         if not isinstance(payload, dict) or not state.current_user_id:
@@ -307,7 +319,7 @@ def register_media_handlers(
             block,
             state.current_user_id,
         )
-        await session.send_custom_message(
+        await state.safe_send(
             "lukb_block_share_ack",
             {
                 "block_id": block.get("id"),
@@ -317,10 +329,10 @@ def register_media_handlers(
         )
         if res.get("shared"):
             ch_lbl = "Extern" if res.get("usage_channel") == "external" else "Intern"
-            ui.notification_show(
+            state.notify(
                 f"In Mediathek geteilt ({ch_lbl}, direkt für alle sichtbar).",
                 type="message",
                 duration=3,
             )
         else:
-            ui.notification_show("Mediathek-Freigabe für diesen Block deaktiviert.", type="message", duration=3)
+            state.notify("Mediathek-Freigabe für diesen Block deaktiviert.", type="message", duration=3)

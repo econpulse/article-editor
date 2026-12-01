@@ -6,8 +6,9 @@ Kapselt den reaktiven Session-Zustand und WebSocket-Meldungen an das Frontend.
 from __future__ import annotations
 
 import asyncio
+import functools
 import logging
-from typing import Any
+from typing import Any, Callable
 from shiny import Inputs, Session, reactive, ui
 
 from config import LOCAL_DEV_USER, is_connect_environment, is_technical_session_user, normalize_user_id
@@ -53,6 +54,7 @@ class SessionState:
         self.current_article_id: reactive.Value[str] = reactive.Value("")
         self.current_doc: reactive.Value[ArticleDocument | None] = reactive.Value(None)
         self._active_article_id_plain: str = ""
+        self._session_closed: bool = False
         self._preview_running: bool = False
         self._preview_pending_job: dict[str, Any] | None = None
         self._preview_job_seq: int = 0
@@ -115,11 +117,61 @@ class SessionState:
         self.current_doc.set(new_doc)
 
     def _on_session_ended(self) -> None:
+        self._session_closed = True
+        self._preview_pending_job = None
+        if self._preview_worker_task is not None and not self._preview_worker_task.done():
+            try:
+                self._preview_worker_task.cancel()
+            except Exception:
+                pass
         try:
             loop = asyncio.get_running_loop()
             loop.create_task(cleanup_peer(self.session_id))
         except Exception:
             pass
+
+    async def safe_send(
+        self,
+        msg_type: str,
+        payload: dict[str, Any],
+        *,
+        timeout: float = 5.0,
+    ) -> bool:
+        """Sendet eine Custom-Message sicher mit Timeout und Session-State-Prüfung."""
+        if self._session_closed or self.session is None:
+            return False
+        try:
+            await asyncio.wait_for(
+                self.session.send_custom_message(msg_type, payload),
+                timeout=timeout,
+            )
+            return True
+        except asyncio.TimeoutError:
+            logger.warning("Timeout beim Senden von %s an Session %s", msg_type, self.session_id)
+            return False
+        except Exception as exc:
+            logger.debug("Senden von %s an Session %s fehlgeschlagen: %s", msg_type, self.session_id, exc)
+            return False
+
+    def notify(
+        self,
+        message: str,
+        *,
+        type: str = "message",
+        duration: int | float | None = 4,
+    ) -> None:
+        """Zeigt eine Shiny-Benachrichtigung an, ohne bei geschlossener Session abzustürzen."""
+        if self._session_closed:
+            return
+        try:
+            ui.notification_show(message, type=type, duration=duration)
+        except Exception as exc:
+            logger.debug("Notification fehlgeschlagen (%s): %s", self.session_id, exc)
+
+    def sync_active_article_id(self, article_id: str) -> None:
+        """Synchronisiert Plain-Cache und reaktiven Zustand der aktiven Artikel-ID."""
+        self._active_article_id_plain = article_id
+        self.current_article_id.set(article_id)
 
     async def send_article_list(self, active_id: str, include_all: bool = True) -> None:
         """Sendet die gefilterte Liste aller Artikel an die Sidebar und das Modal."""
@@ -149,7 +201,7 @@ class SessionState:
         items, all_items = await asyncio.to_thread(_fetch_lists)
         allowed_ids = {it["id"] for it in (all_items if all_items is not None else items) if it.get("id")}
         filtered_presence = filter_presence_by_allowed_articles(get_active_articles_presence(), allowed_ids)
-        await self.session.send_custom_message(
+        await self.safe_send(
             "lukb_update_article_list",
             {
                 "articles": items,
@@ -201,10 +253,10 @@ class SessionState:
 
         # Überholte Ergebnisse verwerfen, falls Benutzer inzwischen Artikel gewechselt hat
         active_aid = self._active_article_id_plain
-        if active_aid and active_aid != target_article_id:
+        if self._session_closed or (active_aid and active_aid != target_article_id):
             return None, None
 
-        await self.session.send_custom_message(
+        await self.safe_send(
             "lukb_update_preview",
             {
                 "article_id": target_article_id,
@@ -216,16 +268,16 @@ class SessionState:
                 "web_skipped": not include_web,
                 "error": preview_error,
             },
+            timeout=10.0,
         )
         return pdf_base64, web_html
 
     async def _run_preview_worker(self) -> None:
         """Arbeitet pro Session höchstens 1 laufenden und 1 wartenden ('latest wins') Vorschauauftrag ab."""
         try:
-            while self._preview_pending_job is not None:
+            while not self._session_closed and self._preview_pending_job is not None:
                 job = self._preview_pending_job
                 self._preview_pending_job = None
-                job_seq = job["job_seq"]
                 doc = job["doc"]
                 mode = job["mode"]
                 client_edit_seq = job.get("client_edit_seq")
@@ -242,6 +294,10 @@ class SessionState:
                     client_edit_seq=client_edit_seq,
                     preview_mode=mode,
                 )
+        except asyncio.CancelledError:
+            pass
+        except Exception as exc:
+            logger.exception("Unerwarteter Fehler im Preview-Worker (%s): %s", self.session_id, exc)
         finally:
             self._preview_running = False
 
@@ -256,6 +312,8 @@ class SessionState:
         Reiht einen Vorschauauftrag ein (Max 1 laufend + Max 1 wartend, jeweils jüngste Fassung).
         Gibt die zugewiesene Job-Sequenznummer zurück.
         """
+        if self._session_closed:
+            return 0
         target_doc = doc or self.current_doc.get()
         if target_doc is None:
             return 0
@@ -292,7 +350,7 @@ class SessionState:
         mode = (preview_mode or get_peer_preview_mode(self.session_id, default="pdf")).strip().lower()
         if respect_auto_preview and not is_peer_auto_preview(self.session_id, default=True):
             if mode == "pdf":
-                await self.session.send_custom_message(
+                await self.safe_send(
                     "lukb_update_preview",
                     {
                         "article_id": target_doc.id,
@@ -320,7 +378,7 @@ class SessionState:
         if article_id:
             has_access = await asyncio.to_thread(check_article_permission, article_id, uid, "read")
             if not has_access:
-                ui.notification_show(
+                self.notify(
                     "Kein Zugriff auf diesen Artikel.",
                     type="warning",
                     duration=5,
@@ -343,11 +401,10 @@ class SessionState:
         doc, assets_map, available_tickers, publish_sync = await asyncio.to_thread(_load_doc_and_assets)
         if doc is None:
             set_peer_article(self.session_id, "")
-            self._active_article_id_plain = ""
-            self.current_article_id.set("")
+            self.sync_active_article_id("")
             self.current_doc.set(None)
             await self.send_article_list("")
-            await self.session.send_custom_message(
+            await self.safe_send(
                 "lukb_no_article_access",
                 {
                     "authenticated": self.is_authenticated,
@@ -357,11 +414,10 @@ class SessionState:
             return
 
         prev_article_id = set_peer_article(self.session_id, doc.id)
-        self._active_article_id_plain = doc.id
-        self.current_article_id.set(doc.id)
+        self.sync_active_article_id(doc.id)
         self.current_doc.set(doc)
 
-        await self.session.send_custom_message(
+        await self.safe_send(
             "lukb_load_article",
             {
                 "article": doc.model_dump(),
@@ -377,3 +433,90 @@ class SessionState:
             await broadcast_presence(prev_article_id)
         await broadcast_presence(doc.id)
         await broadcast_global_presence()
+
+
+async def safe_session_send(
+    state: Any,
+    session: Any,
+    msg_type: str,
+    payload: dict[str, Any],
+    *,
+    timeout: float = 5.0,
+) -> bool:
+    """Sendet eine Custom-Message sicher über `state.safe_send` oder direkt über `session` (kompatibel mit Test-Fakes)."""
+    if state is not None and hasattr(state, "safe_send"):
+        return await state.safe_send(msg_type, payload, timeout=timeout)
+    if session is None:
+        return False
+    try:
+        await asyncio.wait_for(session.send_custom_message(msg_type, payload), timeout=timeout)
+        return True
+    except Exception as exc:
+        logger.debug("Senden von %s fehlgeschlagen: %s", msg_type, exc)
+        return False
+
+
+def safe_notify(
+    state: Any,
+    message: str,
+    *,
+    type: str = "message",
+    duration: int | float | None = 4,
+) -> None:
+    """Zeigt eine Benachrichtigung sicher über `state.notify` oder `ui.notification_show` an."""
+    if state is not None and hasattr(state, "notify"):
+        state.notify(message, type=type, duration=duration)
+        return
+    try:
+        ui.notification_show(message, type=type, duration=duration)
+    except Exception:
+        pass
+
+
+def guard_async_effect(
+    logger_inst: logging.Logger,
+    label: str,
+    state: SessionState | None = None,
+) -> Callable[[Callable[..., Any]], Callable[..., Any]]:
+    """Verhindert, dass unbehandelte Exceptions in `@reactive.effect` die gesamte Shiny-Session beenden."""
+
+    def decorator(fn: Callable[..., Any]) -> Callable[..., Any]:
+        @functools.wraps(fn)
+        async def wrapper(*args: Any, **kwargs: Any) -> Any:
+            try:
+                return await fn(*args, **kwargs)
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                logger_inst.exception("Unbehandelter Fehler in %s: %s", label, exc)
+                safe_notify(state, f"Fehler ({label}): {exc}", type="error", duration=6)
+                return None
+
+        return wrapper
+
+    return decorator
+
+
+def guard_async_ui(
+    logger_inst: logging.Logger,
+    label: str,
+) -> Callable[[Callable[..., Any]], Callable[..., Any]]:
+    """Verhindert, dass Fehler in `@render.ui` die Shiny-Session schliessen."""
+
+    def decorator(fn: Callable[..., Any]) -> Callable[..., Any]:
+        @functools.wraps(fn)
+        async def wrapper(*args: Any, **kwargs: Any) -> ui.Tag:
+            try:
+                return await fn(*args, **kwargs)
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                logger_inst.exception("UI-Render-Fehler in %s: %s", label, exc)
+                return ui.div(
+                    f"Ansicht konnte nicht geladen werden ({label}).",
+                    style="padding:8px 10px;border:1px solid #FCA5A5;background:#FEF2F2;color:#991B1B;border-radius:6px;font-size:12px;",
+                )
+
+        return wrapper
+
+    return decorator

@@ -11,6 +11,7 @@ import html
 import json
 import logging
 import re
+from typing import Any
 from shiny import Inputs, Outputs, Session, reactive
 
 from database.repository import search_tickers
@@ -21,7 +22,7 @@ from server.collab import (
     set_peer_auto_preview,
     set_peer_preview_mode,
 )
-from server.state import SessionState
+from server.state import SessionState, guard_async_effect
 from services.chart_common import _render_empty_state_svg
 from services.chart_generator import generate_db_chart_svg
 from services.custom_chart_generator import generate_custom_chart_svg
@@ -42,10 +43,12 @@ def register_preview_handlers(
         message_name: str,
         is_db_chart: bool,
     ) -> None:
-        if not isinstance(payload, dict) or "block" not in payload:
+        if not isinstance(payload, dict):
             return
-        blk = payload["block"]
-        bid = blk.get("id", "")
+        blk = payload.get("block")
+        if not isinstance(blk, dict):
+            return
+        bid = str(blk.get("id", "") or "").strip()
         if not bid:
             return
         try:
@@ -70,7 +73,7 @@ def register_preview_handlers(
                 axis_defaults = json.loads(html.unescape(m_axes.group(1)))
             except Exception:
                 axis_defaults = None
-        await session.send_custom_message(
+        await state.safe_send(
             message_name,
             {
                 "block_id": bid,
@@ -82,18 +85,21 @@ def register_preview_handlers(
     # Einzelne DB-Chart-Vorschau im Block sofort aktualisieren
     @reactive.effect
     @reactive.event(input.lukb_preview_db_chart)
+    @guard_async_effect(logger, "DB-Chart-Vorschau", state)
     async def _on_preview_db_chart() -> None:
         await _send_single_chart_preview(input.lukb_preview_db_chart(), "lukb_db_chart_svg", True)
 
     # Einzelne Custom-Chart-Vorschau (Clipboard) im Block sofort aktualisieren
     @reactive.effect
     @reactive.event(input.lukb_preview_custom_chart)
+    @guard_async_effect(logger, "Custom-Chart-Vorschau", state)
     async def _on_preview_custom_chart() -> None:
         await _send_single_chart_preview(input.lukb_preview_custom_chart(), "lukb_custom_chart_svg", False)
 
     # Schnelle Ticker-Autovervollständigung für tausende Ticker in ts_db
     @reactive.effect
     @reactive.event(input.lukb_search_tickers)
+    @guard_async_effect(logger, "Ticker-Suche", state)
     async def _on_search_tickers() -> None:
         payload = input.lukb_search_tickers()
         if not isinstance(payload, dict):
@@ -101,7 +107,7 @@ def register_preview_handlers(
         query = str(payload.get("query", ""))
         req_id = payload.get("request_id", 0)
         results = await asyncio.to_thread(search_tickers, query=query, limit=15)
-        await session.send_custom_message(
+        await state.safe_send(
             "lukb_ticker_suggestions",
             {
                 "request_id": req_id,
@@ -113,6 +119,7 @@ def register_preview_handlers(
     # Entkoppelte Sofort-Vorschau (schneller Debounce ohne DB-Schreiboperation)
     @reactive.effect
     @reactive.event(input.lukb_request_live_preview)
+    @guard_async_effect(logger, "Live-Vorschau", state)
     async def _on_request_live_preview() -> None:
         payload = input.lukb_request_live_preview()
         if not isinstance(payload, dict) or "article" not in payload:
@@ -141,6 +148,7 @@ def register_preview_handlers(
     # Umschalten der kontinuierlichen Typst-Vorschau (Auto-Typst)
     @reactive.effect
     @reactive.event(input.lukb_auto_preview_toggle)
+    @guard_async_effect(logger, "Auto-Vorschau-Umschaltung", state)
     async def _on_auto_preview_toggle() -> None:
         payload = input.lukb_auto_preview_toggle()
         if not isinstance(payload, dict):
@@ -153,6 +161,7 @@ def register_preview_handlers(
     # Umschalten des Vorschau-Modus (PDF Typst vs. Web HTML5)
     @reactive.effect
     @reactive.event(input.lukb_preview_mode_change)
+    @guard_async_effect(logger, "Vorschau-Modus", state)
     async def _on_preview_mode_change() -> None:
         payload = input.lukb_preview_mode_change()
         if not isinstance(payload, dict):
@@ -168,5 +177,6 @@ def register_preview_handlers(
     # Manueller Preview-Refresh
     @reactive.effect
     @reactive.event(input.btn_refresh_preview)
+    @guard_async_effect(logger, "Vorschau aktualisieren", state)
     async def _on_refresh_preview() -> None:
         await state.send_active_preview(respect_auto_preview=False)

@@ -424,7 +424,7 @@ async def broadcast_article_sync(
     if not targets:
         return
 
-    resolved_assets = assets_map if assets_map is not None else collect_article_assets_map(doc)
+    resolved_assets = assets_map if assets_map is not None else await asyncio.to_thread(collect_article_assets_map, doc)
     doc_payload = doc.model_dump()
     send_tasks = []
     for sid, info in targets:

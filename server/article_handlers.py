@@ -20,7 +20,7 @@ from database.repository import (
     restore_article,
 )
 from server.collab import broadcast_article_list_to_all
-from server.state import SessionState
+from server.state import SessionState, guard_async_effect
 
 logger = logging.getLogger("lukb_cms.article_handlers")
 
@@ -35,18 +35,21 @@ def register_article_handlers(
 
     # Initiales Laden beim Sitzungsstart
     @reactive.effect
+    @guard_async_effect(logger, "Sitzungsstart", state)
     async def _init_session() -> None:
         await state.load_and_broadcast_article("")
 
     # Filter- oder Sucheingabe in der linken Sidebar
     @reactive.effect
     @reactive.event(input.sidebar_search_query, input.sidebar_status_val)
+    @guard_async_effect(logger, "Sidebar-Filter", state)
     async def _on_sidebar_filter() -> None:
         await state.send_article_list(state.current_article_id.get(), include_all=False)
 
     # Klick auf einen anderen Artikel in der Sidebar
     @reactive.effect
     @reactive.event(input.lukb_select_article)
+    @guard_async_effect(logger, "Artikel-Auswahl", state)
     async def _on_select_article() -> None:
         payload = input.lukb_select_article()
         if not isinstance(payload, dict):
@@ -58,6 +61,7 @@ def register_article_handlers(
     # + Neue Publikation anlegen
     @reactive.effect
     @reactive.event(input.btn_new_article)
+    @guard_async_effect(logger, "Neue Publikation", state)
     async def _on_new_article() -> None:
         if not state.is_authenticated:
             ui.notification_show("Nicht authentifiziert: Bitte melden Sie sich an.", type="warning", duration=5)
@@ -70,6 +74,7 @@ def register_article_handlers(
     # Artikel duplizieren
     @reactive.effect
     @reactive.event(input.btn_duplicate_article)
+    @guard_async_effect(logger, "Artikel duplizieren", state)
     async def _on_duplicate_article() -> None:
         aid = state.current_article_id.get()
         if not aid or not state.is_authenticated:
@@ -86,6 +91,7 @@ def register_article_handlers(
     # Artikel löschen (mit Rollenprüfung, Publiziert-Schutz & Sicherheits-Modal)
     @reactive.effect
     @reactive.event(input.btn_delete_article)
+    @guard_async_effect(logger, "Artikel löschen", state)
     async def _on_delete_article() -> None:
         aid = state.current_article_id.get()
         doc = state.current_doc.get()
@@ -173,6 +179,7 @@ def register_article_handlers(
     # Bestätigung des Soft-Deletes ausführen
     @reactive.effect
     @reactive.event(input.btn_confirm_delete_article)
+    @guard_async_effect(logger, "Artikel archivieren", state)
     async def _on_confirm_delete_article() -> None:
         ui.modal_remove()
         user = state.current_user
@@ -201,6 +208,7 @@ def register_article_handlers(
     # Artikel aus dem Archiv wiederherstellen (Restore)
     @reactive.effect
     @reactive.event(input.btn_restore_article)
+    @guard_async_effect(logger, "Artikel wiederherstellen", state)
     async def _on_restore_article() -> None:
         aid = state.current_article_id.get()
         if not aid:
@@ -226,6 +234,7 @@ def register_article_handlers(
     # Aktionen direkt aus dem Publikations-Dialog (Modal: Neu, Duplizieren, Löschen)
     @reactive.effect
     @reactive.event(input.lukb_modal_article_action)
+    @guard_async_effect(logger, "Modal-Artikelaktion", state)
     async def _on_modal_article_action() -> None:
         payload = input.lukb_modal_article_action()
         if not isinstance(payload, dict):

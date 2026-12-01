@@ -40,8 +40,18 @@ logger = logging.getLogger("lukb_cms")
 # Startkonfiguration auf Connect/MSSQL prüfen (mindestens ein ausdrücklich benanntes Admin-Konto)
 validate_startup_admin_config(raise_on_missing=True)
 
-# Datenbank-Tabellen & initiale Beispiel-Publikationen beim Start sicherstellen
-init_db_and_seed()
+# Datenbank-Tabellen & initiale Beispiel-Publikationen beim Start sicherstellen (mit kurzem Retry bei DB-Anlauf)
+for _db_attempt in range(1, 4):
+    try:
+        init_db_and_seed()
+        break
+    except Exception as _db_exc:
+        if _db_attempt >= 3:
+            logger.exception("Datenbank-Initialisierung endgültig fehlgeschlagen")
+            raise
+        logger.warning("Datenbank-Initialisierung fehlgeschlagen (Versuch %d/3): %s — neuer Versuch...", _db_attempt, _db_exc)
+        import time as _time
+        _time.sleep(1.5 * _db_attempt)
 
 # Statisches Content-Portal beim Start:
 # Auf Posit Connect / Workbench (MSSQL) werden alle veröffentlichten Snapshots

@@ -12,7 +12,7 @@ from shiny import Inputs, Outputs, Session, reactive, ui
 from config import can_publish
 from database.repository import get_published_sync_status
 from server.collab import broadcast_article_list_to_all, broadcast_article_sync
-from server.state import SessionState
+from server.state import SessionState, guard_async_effect
 from services.publication_service import (
     execute_publish_job,
     execute_unpublish_job,
@@ -51,6 +51,7 @@ def register_workflow_handlers(
     # Freigabe-Workflow: Zur Prüfung einreichen (Autor -> Review)
     @reactive.effect
     @reactive.event(input.lukb_submit_review)
+    @guard_async_effect(logger, "Zur Prüfung einreichen", state)
     async def _on_submit_review() -> None:
         doc = state.current_doc.get()
         if not doc:
