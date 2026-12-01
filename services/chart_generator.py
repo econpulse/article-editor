@@ -125,15 +125,18 @@ def _compute_db_chart_cache_key(
             t_str = str(item.get("ticker") or "").strip()
             lbl = str(item.get("label") or "").strip()
             y_ax = "right" if str(item.get("y_axis") or "left").strip().lower() == "right" else "left"
+            l_style = "dashed" if str(item.get("line_style") or "solid").strip().lower() == "dashed" else "solid"
         else:
             t_str = str(getattr(item, "ticker", "") or "").strip()
             lbl = str(getattr(item, "label", "") or "").strip()
             y_ax = "right" if str(getattr(item, "y_axis", "left") or "left").strip().lower() == "right" else "left"
+            l_style = "dashed" if str(getattr(item, "line_style", "solid") or "solid").strip().lower() == "dashed" else "solid"
         normalized_series.append(
             {
                 "ticker": t_str,
                 "label": lbl,
                 "chart_types": _extract_series_chart_types(item),
+                "line_style": l_style,
                 "y_axis": y_ax,
             }
         )
@@ -190,10 +193,12 @@ def generate_db_chart_svg(
             t_str = str(item.get("ticker") or "").strip()
             lbl = str(item.get("label") or "").strip()
             y_ax = "right" if str(item.get("y_axis") or "left").strip().lower() == "right" else "left"
+            l_style = "dashed" if str(item.get("line_style") or "solid").strip().lower() == "dashed" else "solid"
         else:
             t_str = str(getattr(item, "ticker", "") or "").strip()
             lbl = str(getattr(item, "label", "") or "").strip()
             y_ax = "right" if str(getattr(item, "y_axis", "left") or "left").strip().lower() == "right" else "left"
+            l_style = "dashed" if str(getattr(item, "line_style", "solid") or "solid").strip().lower() == "dashed" else "solid"
         if t_str:
             ctypes = _extract_series_chart_types(item)
             configured_items.append(
@@ -201,6 +206,7 @@ def generate_db_chart_svg(
                     "ticker": t_str,
                     "chart_types": ctypes,
                     "chart_type": ctypes[0],
+                    "line_style": l_style,
                     "label": lbl,
                     "y_axis": y_ax,
                     "color": active_palette[raw_idx % len(active_palette)],
@@ -262,6 +268,7 @@ def generate_db_chart_svg(
                 "chart_type": it["chart_types"][0],
                 "chart_types": it["chart_types"],
                 "chart_types_set": set(it["chart_types"]),
+                "line_style": it["line_style"],
                 "y_axis": it["y_axis"],
                 "color": it["color"],
                 "points": pts,

@@ -978,6 +978,8 @@ def _render_timeseries_svg(
             enabled = s.get("enabled", True) if isinstance(s, dict) else getattr(s, "enabled", True)
             label = s.get("label") if isinstance(s, dict) else getattr(s, "label", "")
             ctype = s.get("chart_type") if isinstance(s, dict) else getattr(s, "chart_type", "line")
+            l_style_raw = s.get("line_style") if isinstance(s, dict) else getattr(s, "line_style", "solid")
+            l_style = "dashed" if str(l_style_raw or "solid").strip().lower() == "dashed" else "solid"
             y_ax_raw = s.get("y_axis") if isinstance(s, dict) else getattr(s, "y_axis", "left")
             y_ax = "right" if str(y_ax_raw or "left").strip().lower() == "right" else "left"
             if enabled and field in columns and field != x_col:
@@ -987,6 +989,7 @@ def _render_timeseries_svg(
                         "col_idx": columns.index(field),
                         "label": label if label else field,
                         "chart_type": ctype if ctype in ("line", "step", "dot", "area", "bar") else "line",
+                        "line_style": l_style,
                         "y_axis": y_ax,
                         "color": active_palette[len(configured_series) % len(active_palette)],
                     }
@@ -1001,6 +1004,7 @@ def _render_timeseries_svg(
                         "col_idx": col_i,
                         "label": col,
                         "chart_type": "line",
+                        "line_style": "solid",
                         "y_axis": "left",
                         "color": active_palette[len(configured_series) % len(active_palette)],
                     }
@@ -1048,6 +1052,7 @@ def _render_timeseries_svg(
                 "chart_type": s["chart_type"],
                 "chart_types": [s["chart_type"]],
                 "chart_types_set": {s["chart_type"]},
+                "line_style": s.get("line_style", "solid"),
                 "y_axis": s.get("y_axis", "left"),
                 "points": pts,
                 "points_map": {d: v for d, v in pts},
@@ -1092,6 +1097,7 @@ def _compute_custom_chart_cache_key(
                     "field": str(s.get("field") or ""),
                     "label": str(s.get("label") or ""),
                     "chart_type": str(s.get("chart_type") or "line"),
+                    "line_style": "dashed" if str(s.get("line_style") or "solid").strip().lower() == "dashed" else "solid",
                     "enabled": bool(s.get("enabled", True)),
                     "y_axis": "right" if str(s.get("y_axis") or "left").strip().lower() == "right" else "left",
                 }
@@ -1102,6 +1108,7 @@ def _compute_custom_chart_cache_key(
                     "field": str(getattr(s, "field", "") or ""),
                     "label": str(getattr(s, "label", "") or ""),
                     "chart_type": str(getattr(s, "chart_type", "line") or "line"),
+                    "line_style": "dashed" if str(getattr(s, "line_style", "solid") or "solid").strip().lower() == "dashed" else "solid",
                     "enabled": bool(getattr(s, "enabled", True)),
                     "y_axis": "right" if str(getattr(s, "y_axis", "left") or "left").strip().lower() == "right" else "left",
                 }

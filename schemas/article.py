@@ -313,6 +313,7 @@ class FigureBlock(MarginAnchorBlockBase):
 
 
 ChartSeriesType = Literal["line", "step", "dot", "area", "bar", "stacked_bar"]
+ChartLineStyle = Literal["solid", "dashed"]
 
 _VALID_CHART_TYPES = ("line", "step", "dot", "area", "bar", "stacked_bar")
 
@@ -324,8 +325,17 @@ class TimeSeriesItem(BaseModel):
         default_factory=list,
         description="Eine oder mehrere kombinierte Darstellungsarten derselben Zeitreihe (z.B. ['line', 'dot'] oder ['step', 'area'])",
     )
+    line_style: ChartLineStyle = Field(
+        default="solid",
+        description="Linienstil ('solid' = durchgezogen, 'dashed' = gestrichelt)",
+    )
     label: str = Field(default="", description="Optionaler Legenden-Name (überschreibt ts_db.name)")
     y_axis: Literal["left", "right"] = Field(default="left", description="Zugewiesene Y-Achse ('left' oder 'right')")
+
+    @field_validator("line_style", mode="before")
+    @classmethod
+    def validate_line_style(cls, v: Any) -> str:
+        return "dashed" if str(v or "solid").strip().lower() == "dashed" else "solid"
 
     @field_validator("y_axis", mode="before")
     @classmethod
@@ -388,8 +398,17 @@ class CustomChartSeriesItem(BaseModel):
     field: str = Field(default="", description="Spaltenname oder Spalten-Index in den Rohdaten")
     label: str = Field(default="", description="Benutzerdefiniertes Label für die Legende")
     chart_type: ChartSeriesType = Field(default="line", description="Darstellungsart für Zeitreihen")
+    line_style: ChartLineStyle = Field(
+        default="solid",
+        description="Linienstil ('solid' = durchgezogen, 'dashed' = gestrichelt)",
+    )
     enabled: bool = Field(default=True, description="Ob die Serie im Chart dargestellt wird")
     y_axis: Literal["left", "right"] = Field(default="left", description="Zugewiesene Y-Achse ('left' oder 'right')")
+
+    @field_validator("line_style", mode="before")
+    @classmethod
+    def validate_line_style(cls, v: Any) -> str:
+        return "dashed" if str(v or "solid").strip().lower() == "dashed" else "solid"
 
     @field_validator("y_axis", mode="before")
     @classmethod

@@ -28,10 +28,10 @@ from config import (
 
 # Offizielle LUKB 5er-Farbpalette für bis zu 5 Zeitreihen (LUKB Standard)
 LUKB_CHART_PALETTE: list[str] = [
-    "#037FDA",
-    "#9CD4FB",
+    "#0181DF",
+    "#64BEFF",
     "#431231",
-    "#BA249D",
+    "#7D1B54",
     "#F07E2C",
 ]
 
@@ -1246,6 +1246,9 @@ def render_timeseries_svg(
             continue
         col = s["color"]
         ax = s.get("y_axis", "left")
+        is_dashed = str(s.get("line_style") or "solid").strip().lower() == "dashed"
+        cap = "butt" if is_dashed else "round"
+        dash_attr = ' stroke-dasharray="8,5"' if is_dashed else ""
         if len(pts) >= 2:
             d_cmds = [f"M {x_px(pts[0][0]):.1f} {y_px_for(ax, pts[0][1]):.1f}"]
             for i in range(1, len(pts)):
@@ -1253,7 +1256,7 @@ def render_timeseries_svg(
                 d_cmds.append(f"H {nx:.1f} V {ny:.1f}")
             svg_parts.append(
                 f'    <path d="{" ".join(d_cmds)}" fill="none" stroke="{col}" '
-                f'stroke-width="{stroke_w_main}" stroke-linejoin="round" stroke-linecap="round"/>'
+                f'stroke-width="{stroke_w_main}" stroke-linejoin="round" stroke-linecap="{cap}"{dash_attr}/>'
             )
         else:
             px, py = x_px(pts[0][0]), y_px_for(ax, pts[0][1])
@@ -1268,11 +1271,14 @@ def render_timeseries_svg(
             continue
         col = s["color"]
         ax = s.get("y_axis", "left")
+        is_dashed = str(s.get("line_style") or "solid").strip().lower() == "dashed"
+        cap = "butt" if is_dashed else "round"
+        dash_attr = ' stroke-dasharray="8,5"' if is_dashed else ""
         if len(pts) >= 2:
             coords = [f"{x_px(d):.1f},{y_px_for(ax, v):.1f}" for d, v in pts]
             svg_parts.append(
                 f'    <polyline fill="none" stroke="{col}" stroke-width="{stroke_w_main}" '
-                f'stroke-linejoin="round" stroke-linecap="round" points="{" ".join(coords)}"/>'
+                f'stroke-linejoin="round" stroke-linecap="{cap}"{dash_attr} points="{" ".join(coords)}"/>'
             )
         else:
             px, py = x_px(pts[0][0]), y_px_for(ax, pts[0][1])
@@ -1318,17 +1324,21 @@ def render_timeseries_svg(
                     f'fill="{col}" fill-opacity="0.24"/>'
                 )
 
+            is_dashed = str(s.get("line_style") or "solid").strip().lower() == "dashed"
+            leg_dash_attr = ' stroke-dasharray="5,3"' if is_dashed else ""
+            leg_cap = "butt" if is_dashed else "round"
+
             if "step" in ctypes:
                 mid_x = lx + icon_w * 0.5
                 svg_parts.append(
                     f'    <path d="M {lx:.1f} {ly - 2:.1f} H {mid_x:.1f} V {icon_top + 1:.1f} H {lx + icon_w:.1f}" '
-                    f'fill="none" stroke="{col}" stroke-width="2.8"/>'
+                    f'fill="none" stroke="{col}" stroke-width="2.8" stroke-linecap="{leg_cap}"{leg_dash_attr}/>'
                 )
             elif "line" in ctypes or ("area" in ctypes and "bar" not in ctypes and "stacked_bar" not in ctypes):
                 line_y = (icon_top + 1.0) if ("area" in ctypes and "line" not in ctypes) else (ly - 5.5)
                 svg_parts.append(
                     f'    <line x1="{lx:.1f}" y1="{line_y:.1f}" x2="{lx + icon_w:.1f}" y2="{line_y:.1f}" '
-                    f'stroke="{col}" stroke-width="3.0" stroke-linecap="round"/>'
+                    f'stroke="{col}" stroke-width="3.0" stroke-linecap="{leg_cap}"{leg_dash_attr}/>'
                 )
 
             if "dot" in ctypes:

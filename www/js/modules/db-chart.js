@@ -664,6 +664,19 @@
           if (typeof flushAutosave === "function") flushAutosave(false);
         });
 
+        const lineStyleToggle = E.createSeriesLineStyleToggle(sItem, function () {
+          requestDbChartPreview(blk, true);
+          markDirty();
+          if (typeof flushAutosave === "function") flushAutosave(false);
+        });
+        const hasLineOrStep =
+          sItem.chart_types.indexOf("line") !== -1 || sItem.chart_types.indexOf("step") !== -1;
+        if (!hasLineOrStep) {
+          lineStyleToggle.style.opacity = "0.4";
+          lineStyleToggle.style.pointerEvents = "none";
+          lineStyleToggle.title = "Linienstil nur für Line oder Step verfügbar";
+        }
+
         const delBtn = document.createElement("button");
         delBtn.type = "button";
         delBtn.className = "btn-icon-only danger";
@@ -682,6 +695,7 @@
         row.appendChild(colorDot);
         row.appendChild(tickerInp);
         row.appendChild(typeTogglesWrap);
+        row.appendChild(lineStyleToggle);
         row.appendChild(axisToggle);
         row.appendChild(labelInp);
         row.appendChild(delBtn);
@@ -712,7 +726,7 @@
 
     addSeriesBtn.addEventListener("click", function () {
       if (blk.series.length >= 5) return;
-      blk.series.push({ ticker: "", chart_type: "line", chart_types: ["line"], label: "", y_axis: "left" });
+      blk.series.push({ ticker: "", chart_type: "line", chart_types: ["line"], line_style: "solid", label: "", y_axis: "left" });
       renderSeriesRows();
       markDirty();
     });

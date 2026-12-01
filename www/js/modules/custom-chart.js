@@ -130,28 +130,32 @@
       blk.chart_type = detectSuggestedChartType(res.columns, res.rows);
     }
 
-    // Serien-Konfiguration aktualisieren
-    const existingSeriesMap = {};
-    if (Array.isArray(blk.series)) {
-      blk.series.forEach(function (s) {
-        if (s && s.field) existingSeriesMap[s.field] = s;
-      });
-    }
+    // Serien-Konfiguration aktualisieren (bestehende Reihenfolge beibehalten)
+    const existingSeriesList = Array.isArray(blk.series) ? blk.series : [];
+    const colSet = {};
+    res.columns.forEach(function (col) {
+      if (col !== blk.x_col) colSet[col] = true;
+    });
 
     const newSeries = [];
-    res.columns.forEach(function (col) {
-      if (col === blk.x_col) return;
-      if (existingSeriesMap[col]) {
-        newSeries.push(existingSeriesMap[col]);
-      } else {
-        newSeries.push({
-          field: col,
-          label: col,
-          chart_type: blk.chart_type === "timeseries" ? "line" : "bar",
-          enabled: true,
-          y_axis: "left",
-        });
+    const seen = {};
+    existingSeriesList.forEach(function (s) {
+      if (s && s.field && colSet[s.field] && !seen[s.field]) {
+        seen[s.field] = true;
+        newSeries.push(s);
       }
+    });
+    res.columns.forEach(function (col) {
+      if (col === blk.x_col || seen[col]) return;
+      seen[col] = true;
+      newSeries.push({
+        field: col,
+        label: col,
+        chart_type: blk.chart_type === "timeseries" ? "line" : "bar",
+        line_style: "solid",
+        enabled: true,
+        y_axis: "left",
+      });
     });
     blk.series = newSeries;
   }
@@ -738,7 +742,7 @@
       seriesCardTitle.style.fontSize = "12.5px";
       seriesCardTitle.style.color = "#002855";
       seriesCardTitle.style.marginBottom = "8px";
-      seriesCardTitle.textContent = "3. Wert-Spalten auswählen & Datenreihen separat benennen";
+      seriesCardTitle.textContent = "3. Wert-Spalten auswählen, sortieren & Datenreihen separat benennen";
       seriesCard.appendChild(seriesCardTitle);
 
       const seriesList = blk.series || [];
@@ -758,8 +762,12 @@
         noValMsg.textContent = "Keine Wert-Spalten vorhanden. Fügen Sie Daten mit mehreren Spalten ein.";
         seriesCard.appendChild(noValMsg);
       } else {
+        const seriesListEl = document.createElement("div");
+        seriesListEl.className = "custom-chart-series-list";
+
         seriesList.forEach(function (s, sIdx) {
           const rowEl = document.createElement("div");
+          rowEl.className = "custom-chart-series-row";
           rowEl.style.display = "flex";
           rowEl.style.alignItems = "center";
           rowEl.style.gap = "8px";
@@ -767,6 +775,16 @@
           rowEl.style.padding = "4px 8px";
           rowEl.style.background = s.enabled ? "#F8FAFC" : "#F1F5F9";
           rowEl.style.borderRadius = "4px";
+
+          // Drag-Handle zum Umsortieren
+          const dragHandle = document.createElement("span");
+          dragHandle.className = "db-series-drag-handle" + (seriesList.length <= 1 ? " is-disabled" : "");
+          dragHandle.title =
+            seriesList.length > 1
+              ? "Ziehen zum Umsortieren (Drag & Drop)"
+              : "Mindestens zwei Datenreihen zum Umsortieren erforderlich";
+          dragHandle.textContent = "⋮⋮";
+          rowEl.appendChild(dragHandle);
 
           // Aktiv-Checkbox
           const chk = document.createElement("input");
@@ -823,7 +841,7 @@
           });
           rowEl.appendChild(labelInp);
 
-          // Bei Zeitreihen: Darstellungsart & Y-Achse (Links / Rechts) wählbar
+          // Bei Zeitreihen: Darstellungsart, Linienstil & Y-Achse (Links / Rechts) wählbar
           if (blk.chart_type === "timeseries") {
             const styleSel = document.createElement("select");
             styleSel.className = "cms-select";
@@ -837,12 +855,30 @@
               '<option value="bar">Säule</option>' +
               '<option value="dot">Punkte</option>';
             styleSel.value = s.chart_type || "line";
+
+            const lineStyleToggle = E.createSeriesLineStyleToggle(s, function () {
+              markDirty();
+              requestCustomChartPreview(blk, true);
+              if (typeof flushAutosave === "function") flushAutosave(false);
+            });
+            const syncLineStyleToggleState = function (ctype) {
+              const supportsDash = ctype === "line" || ctype === "step";
+              lineStyleToggle.style.opacity = supportsDash ? "" : "0.4";
+              lineStyleToggle.style.pointerEvents = supportsDash ? "" : "none";
+              lineStyleToggle.title = supportsDash
+                ? "Linienstil wählen (Durchgezogen / Gestrichelt)"
+                : "Linienstil nur für Linie oder Stufe verfügbar";
+            };
+            syncLineStyleToggleState(styleSel.value);
+
             styleSel.addEventListener("change", function () {
               s.chart_type = styleSel.value;
+              syncLineStyleToggleState(styleSel.value);
               markDirty();
               requestCustomChartPreview(blk, true);
             });
             rowEl.appendChild(styleSel);
+            rowEl.appendChild(lineStyleToggle);
 
             const axisToggle = E.createSeriesAxisToggle(s, function (nextAxis) {
               E.syncSeriesAxisLegendLabel(s, nextAxis, s.field, false);
@@ -854,8 +890,28 @@
             rowEl.appendChild(axisToggle);
           }
 
-          seriesCard.appendChild(rowEl);
+          seriesListEl.appendChild(rowEl);
         });
+
+        seriesCard.appendChild(seriesListEl);
+
+        if (typeof window.Sortable !== "undefined" && seriesList.length > 1) {
+          seriesListEl._seriesSortable = window.Sortable.create(seriesListEl, {
+            handle: ".db-series-drag-handle",
+            draggable: ".custom-chart-series-row",
+            animation: 150,
+            ghostClass: "sortable-ghost",
+            onEnd: function (evt) {
+              if (evt.oldIndex == null || evt.newIndex == null || evt.oldIndex === evt.newIndex) return;
+              const moved = blk.series.splice(evt.oldIndex, 1)[0];
+              blk.series.splice(evt.newIndex, 0, moved);
+              rebuildConfigSection();
+              markDirty();
+              requestCustomChartPreview(blk, true);
+              if (typeof flushAutosave === "function") flushAutosave(false);
+            },
+          });
+        }
       }
       configContainer.appendChild(seriesCard);
 

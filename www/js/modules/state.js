@@ -138,7 +138,7 @@
     {
       id: "lukb_classic",
       label: "LUKB Standard",
-      colors: ["#037FDA", "#9CD4FB", "#431231", "#BA249D", "#F07E2C"],
+      colors: ["#0181DF", "#64BEFF", "#431231", "#7D1B54", "#F07E2C"],
     },
     {
       id: "lukb_blues",
@@ -288,6 +288,50 @@
 
     wrap.appendChild(btnLeft);
     wrap.appendChild(btnRight);
+    return wrap;
+  }
+
+  function createSeriesLineStyleToggle(sItem, onSwitch) {
+    const curStyle = sItem && sItem.line_style === "dashed" ? "dashed" : "solid";
+    if (sItem && sItem.line_style !== "dashed") sItem.line_style = "solid";
+
+    const wrap = document.createElement("div");
+    wrap.className = "db-series-type-toggles";
+    wrap.title = "Linienstil wählen (Durchgezogen / Gestrichelt)";
+
+    const btnSolid = document.createElement("button");
+    btnSolid.type = "button";
+    btnSolid.className = "db-type-toggle-btn" + (curStyle === "solid" ? " active" : "");
+    btnSolid.innerHTML =
+      '<svg width="16" height="10" viewBox="0 0 16 10" style="display:block;">' +
+      '<line x1="1" y1="5" x2="15" y2="5" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>' +
+      "</svg>";
+    btnSolid.title = "Durchgezogene Linie";
+
+    const btnDashed = document.createElement("button");
+    btnDashed.type = "button";
+    btnDashed.className = "db-type-toggle-btn" + (curStyle === "dashed" ? " active" : "");
+    btnDashed.innerHTML =
+      '<svg width="16" height="10" viewBox="0 0 16 10" style="display:block;">' +
+      '<line x1="1" y1="5" x2="15" y2="5" stroke="currentColor" stroke-width="2" stroke-dasharray="3.5,2.5"/>' +
+      "</svg>";
+    btnDashed.title = "Gestrichelte Linie";
+
+    function selectStyle(nextStyle) {
+      if (!sItem) return;
+      const prev = sItem.line_style === "dashed" ? "dashed" : "solid";
+      if (prev === nextStyle) return;
+      sItem.line_style = nextStyle;
+      btnSolid.classList.toggle("active", nextStyle === "solid");
+      btnDashed.classList.toggle("active", nextStyle === "dashed");
+      if (typeof onSwitch === "function") onSwitch(nextStyle);
+    }
+
+    btnSolid.addEventListener("click", function () { selectStyle("solid"); });
+    btnDashed.addEventListener("click", function () { selectStyle("dashed"); });
+
+    wrap.appendChild(btnSolid);
+    wrap.appendChild(btnDashed);
     return wrap;
   }
 
@@ -1668,6 +1712,7 @@
     createDefaultBlock: createDefaultBlock,
     createFullLayoutControl: createFullLayoutControl,
     createSeriesAxisToggle: createSeriesAxisToggle,
+    createSeriesLineStyleToggle: createSeriesLineStyleToggle,
     createSimpleLayoutSelect: createSimpleLayoutSelect,
     deepClone: deepClone,
     ensureUndoToastContainer: ensureUndoToastContainer,

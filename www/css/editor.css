@@ -1831,7 +1831,7 @@ h1, h2, h3, h4, h5, h6, strong, b, label, .font-medium {
 
 .db-chart-series-row {
   display: grid;
-  grid-template-columns: 18px 14px 120px auto auto 1fr 28px;
+  grid-template-columns: 18px 14px 120px auto auto auto 1fr 28px;
   gap: 7px;
   align-items: center;
 }
@@ -1862,7 +1862,8 @@ h1, h2, h3, h4, h5, h6, strong, b, label, .font-medium {
   pointer-events: none;
 }
 
-.db-chart-series-row.sortable-ghost {
+.db-chart-series-row.sortable-ghost,
+.custom-chart-series-row.sortable-ghost {
   opacity: 0.45;
   border-radius: var(--radius-sm);
 }

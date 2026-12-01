@@ -240,9 +240,9 @@ def test_category_bar_svg():
     }
     svg_bunt = generate_custom_chart_svg(blk_bunt, embed_fonts=False)
     assert "<svg" in svg_bunt
-    # LUKB Classic Farben müssen als fill vorkommen (#037FDA, #9CD4FB, #431231)
-    assert 'fill="#037FDA"' in svg_bunt
-    assert 'fill="#9CD4FB"' in svg_bunt
+    # LUKB Classic Farben müssen als fill vorkommen (#0181DF, #64BEFF, #431231)
+    assert 'fill="#0181DF"' in svg_bunt
+    assert 'fill="#64BEFF"' in svg_bunt
     assert 'fill="#431231"' in svg_bunt
 
     # 4. Horizontales Balkendiagramm (Balken von links nach rechts)
@@ -954,6 +954,117 @@ def test_db_chart_empty_and_bad_dates_no_crash(monkeypatch):
     }
     svg_err = generate_db_chart_svg(blk_err, embed_fonts=False)
     assert svg_err.startswith("<svg") and "Daten konnten nicht geladen werden" in svg_err
+
+
+def test_series_line_style_solid_and_dashed(monkeypatch):
+    """Prüft solid/dashed Linienstil in Schema, Custom-Chart, DB-Chart und Cache-Keys."""
+    from datetime import date
+    from schemas.article import CustomChartSeriesItem, TimeSeriesItem
+    from services.chart_generator import _compute_db_chart_cache_key, generate_db_chart_svg
+    from services.custom_chart_generator import _compute_custom_chart_cache_key, generate_custom_chart_svg
+
+    # 1. Schema-Validierung
+    ts_default = TimeSeriesItem(ticker="SMI")
+    assert ts_default.line_style == "solid"
+    ts_dashed = TimeSeriesItem(ticker="SMI", line_style="dashed")
+    assert ts_dashed.line_style == "dashed"
+    ts_invalid = TimeSeriesItem(ticker="SMI", line_style="dotted")
+    assert ts_invalid.line_style == "solid"
+
+    cs_default = CustomChartSeriesItem(field="A")
+    assert cs_default.line_style == "solid"
+    cs_dashed = CustomChartSeriesItem(field="A", line_style="dashed")
+    assert cs_dashed.line_style == "dashed"
+
+    # 2. Custom-Chart Timeseries: Linie & Stufe mit dashed + Legendensymbol + Cache-Key
+    tsv = (
+        "Datum\tSerieA\tSerieB\n"
+        "2024-01-01\t100\t200\n"
+        "2024-02-01\t110\t190\n"
+        "2024-03-01\t120\t210\n"
+    )
+    blk_solid = {
+        "id": "blk_dash_custom",
+        "type": "custom_chart",
+        "chart_type": "timeseries",
+        "raw_tsv": tsv,
+        "series": [
+            {"field": "SerieA", "label": "Alpha", "chart_type": "line", "line_style": "solid", "enabled": True},
+            {"field": "SerieB", "label": "Beta", "chart_type": "step", "line_style": "solid", "enabled": True},
+        ],
+    }
+    blk_dashed = {
+        "id": "blk_dash_custom",
+        "type": "custom_chart",
+        "chart_type": "timeseries",
+        "raw_tsv": tsv,
+        "series": [
+            {"field": "SerieA", "label": "Alpha", "chart_type": "line", "line_style": "dashed", "enabled": True},
+            {"field": "SerieB", "label": "Beta", "chart_type": "step", "line_style": "dashed", "enabled": True},
+        ],
+    }
+    assert _compute_custom_chart_cache_key(blk_solid, False) != _compute_custom_chart_cache_key(blk_dashed, False)
+
+    svg_solid = generate_custom_chart_svg(blk_solid, embed_fonts=False)
+    svg_dashed = generate_custom_chart_svg(blk_dashed, embed_fonts=False)
+    assert 'stroke-dasharray="8,5"' not in svg_solid
+    assert svg_dashed.count('stroke-dasharray="8,5"') == 2  # 1x polyline (line) + 1x path (step)
+    assert svg_dashed.count('stroke-dasharray="5,3"') == 2  # 2x Legenden-Symbol
+
+    # 3. Custom-Chart Serien-Reihenfolge: Reihenfolge in blk["series"] bestimmt Legenden-Reihenfolge
+    blk_reordered = {
+        "id": "blk_order_custom",
+        "type": "custom_chart",
+        "chart_type": "timeseries",
+        "raw_tsv": tsv,
+        "series": [
+            {"field": "SerieB", "label": "Beta", "chart_type": "line", "line_style": "solid", "enabled": True},
+            {"field": "SerieA", "label": "Alpha", "chart_type": "line", "line_style": "dashed", "enabled": True},
+        ],
+    }
+    svg_reordered = generate_custom_chart_svg(blk_reordered, embed_fonts=False)
+    assert svg_reordered.index(">Beta<") < svg_reordered.index(">Alpha<")
+
+    # 4. DB-Chart Timeseries: line_style dashed + Cache-Key (mit gemockter ts_db-Abfrage)
+    mock_ts = {
+        "SMI": {
+            "ticker": "SMI",
+            "name": "Swiss Market Index",
+            "points": [(date(2024, 1, 1), 11000.0), (date(2024, 2, 1), 11400.0), (date(2024, 3, 1), 11650.0)],
+        },
+        "SPX": {
+            "ticker": "SPX",
+            "name": "S&P 500",
+            "points": [(date(2024, 1, 1), 4800.0), (date(2024, 2, 1), 5000.0), (date(2024, 3, 1), 5200.0)],
+        },
+    }
+    monkeypatch.setattr("services.chart_generator.query_timeseries_data", lambda *a, **kw: mock_ts)
+
+    blk_db_solid = {
+        "id": "blk_dash_db",
+        "type": "db_chart",
+        "start_date": "2024-01-01",
+        "series": [
+            {"ticker": "SMI", "chart_types": ["line"], "line_style": "solid", "label": "SMI"},
+            {"ticker": "SPX", "chart_types": ["line"], "line_style": "solid", "label": "S&P 500"},
+        ],
+    }
+    blk_db_dashed = {
+        "id": "blk_dash_db",
+        "type": "db_chart",
+        "start_date": "2024-01-01",
+        "series": [
+            {"ticker": "SMI", "chart_types": ["line"], "line_style": "solid", "label": "SMI"},
+            {"ticker": "SPX", "chart_types": ["line"], "line_style": "dashed", "label": "S&P 500"},
+        ],
+    }
+    assert _compute_db_chart_cache_key(blk_db_solid, False, None) != _compute_db_chart_cache_key(blk_db_dashed, False, None)
+
+    svg_db_solid = generate_db_chart_svg(blk_db_solid, embed_fonts=False)
+    svg_db_dashed = generate_db_chart_svg(blk_db_dashed, embed_fonts=False)
+    assert 'stroke-dasharray="8,5"' not in svg_db_solid
+    assert svg_db_dashed.count('stroke-dasharray="8,5"') == 1
+    assert svg_db_dashed.count('stroke-dasharray="5,3"') == 1
 
 
 if __name__ == "__main__":
