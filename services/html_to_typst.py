@@ -270,9 +270,11 @@ class _HtmlToTypstParser(HTMLParser):
         if not text_content or not stripped_check:
             return
 
-        # Option A: Absätze unter der Schwelle als unteilbare Blöcke halten
-        if 0 < self.keep_together_max_words and word_count <= self.keep_together_max_words:
-            self.blocks.append(f"#block(breakable: false)[{text_content}]")
+        # Option B: Absätze werden in Typst über #smart-par[...] anhand ihrer
+        # tatsächlichen gerenderten Zeilenanzahl (measure() in realer Spaltenbreite)
+        # zusammengehalten (<= 5 Zeilen unteilbar, >= 6 Zeilen fliessfähig).
+        if self.keep_together_max_words > 0:
+            self.blocks.append(f"#smart-par[{text_content}]")
         else:
             self.blocks.append(text_content)
 
@@ -416,8 +418,8 @@ def html_to_typst(
         escaped_plain = re.sub(r"^(\s*\\+)+", "", escaped_plain).strip()
         if not escaped_plain or not escaped_plain.replace("\\", "").replace("\xa0", "").strip():
             return ""
-        if 0 < keep_together_max_words and len(escaped_plain.split()) <= keep_together_max_words:
-            return f"#block(breakable: false)[{escaped_plain}]"
+        if keep_together_max_words > 0:
+            return f"#smart-par[{escaped_plain}]"
         return escaped_plain
     return result
 

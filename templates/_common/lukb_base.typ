@@ -43,6 +43,29 @@
 // Hilfsfunktionen (Datum, Textbereinigung, Bildpfade)
 // ============================================================================
 
+// Misst die tatsächliche gerenderte Zeilenanzahl eines Absatzes in der realen
+// Spaltenbreite: Absätze bis <= max-lines (Standard: 5 Zeilen) bleiben unteilbar
+// (kein 2+2 / 2+3 Umbruch), längere Absätze fliessen normal und sind über
+// `costs: (orphan: 10000%, widow: 10000%)` vor 1-zeiligen Witwen/Waisen geschützt.
+#let smart-par(body, max-lines: 5) = layout(avail => context {
+  if avail.width <= 0pt or avail.width >= 10000pt {
+    body
+  } else {
+    let h1 = measure(block(width: avail.width)[Ag]).height
+    let h2 = measure(block(width: avail.width)[Ag\ Ag]).height
+    let line-step = calc.max(1pt, h2 - h1)
+    let max-h = h1 + (max-lines - 1) * line-step + 1pt
+    let body-h = measure(block(width: avail.width, body)).height
+    if body-h <= max-h {
+      block(width: 100%, breakable: false, body)
+    } else {
+      body
+    }
+  }
+})
+
+#let eval-richtext(markup-str) = eval(markup-str, mode: "markup", scope: (smart-par: smart-par))
+
 #let format-pub-date(d) = {
   if d == none or d == "" { return "" }
   let s = str(d).trim()
@@ -462,7 +485,7 @@
     ]
     #set text(size: body-size)
     #if markup-str != none and markup-str.trim() != "" [
-      #eval(markup-str, mode: "markup")
+      #eval-richtext(markup-str)
     ]
   ]
 }
@@ -971,14 +994,14 @@
       let text-el = [
         #set par(justify: false, leading: 0.48em, spacing: 0.65em)
         #if text-markup != "" [
-          #eval(text-markup, mode: "markup")
+          #eval-richtext(text-markup)
         ]
       ]
       let aside-el = if has-aside {
         [
           #set par(justify: false, leading: 0.42em, spacing: 0.55em)
           #set text(size: 8.6pt, fill: lukb-text)
-          #eval(aside-markup, mode: "markup")
+          #eval-richtext(aside-markup)
         ]
       } else {
         none
@@ -1545,7 +1568,7 @@
       render-heading(blk.level, blk.text, outline-level: out-lvl, below-space: heading-below)
     } else if blk.type == "richtext" {
       if blk.typst_markup != none and blk.typst_markup.trim() != "" {
-        eval(blk.typst_markup, mode: "markup")
+        eval-richtext(blk.typst_markup)
         parbreak()
       }
     } else if blk.type == "callout" {
@@ -2057,7 +2080,7 @@
       )
     } else if blk.type == "richtext" {
       if blk.typst_markup != none and blk.typst_markup.trim() != "" {
-        eval(blk.typst_markup, mode: "markup")
+        eval-richtext(blk.typst_markup)
         parbreak()
       }
     } else if blk.type == "callout" {
