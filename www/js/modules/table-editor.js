@@ -147,6 +147,16 @@
     return false;
   }
 
+  function selectAllCellContent(el) {
+    if (!el || !window.getSelection || !document.createRange) return;
+    const sel = window.getSelection();
+    if (!sel) return;
+    const range = document.createRange();
+    range.selectNodeContents(el);
+    sel.removeAllRanges();
+    sel.addRange(range);
+  }
+
   const tableEditorState = {
     active: null,
     drag: null,
@@ -1684,8 +1694,10 @@
 
           cellInp.addEventListener("focus", function () {
             const active = ensureActiveTableState();
-            if (!tableEditorState.drag || !tableEditorState.drag.active) {
+            const isMouseDragFocus = !!(tableEditorState.drag && tableEditorState.drag.active);
+            if (!isMouseDragFocus) {
               active.anchor = { row: rIdx, col: cIdx };
+              selectAllCellContent(cellInp);
             }
             focusedCellCtx = {
               cellEl: cellInp,
