@@ -1444,6 +1444,83 @@
   body,
 )
 
+#let render-grid-group(
+  blk,
+  in-box: false,
+  inline-full: false,
+  is-margin: false,
+  allow-float: true,
+  render-cell-fn: none,
+) = {
+  let children = blk.at("children", default: ())
+  if children.len() == 0 or render-cell-fn == none { return }
+
+  let is-floating = allow-float and (not in-box) and (not is-margin) and (blk.at("layout", default: "full") == "full") and (not inline-full)
+  let req-cols = calc.max(1, calc.min(3, int(blk.at("columns", default: 2))))
+  let ratio-key = str(blk.at("column_ratios", default: "equal"))
+  let valign-key = str(blk.at("vertical_align", default: "top"))
+  let gutter-key = str(blk.at("gutter", default: "normal"))
+
+  let col-gutter = if gutter-key == "compact" { 8pt } else { 14pt }
+  let row-gutter = if gutter-key == "compact" { 10pt } else { 14pt }
+  let cell-align = if valign-key == "horizon" {
+    horizon + left
+  } else if valign-key == "bottom" {
+    bottom + left
+  } else {
+    top + left
+  }
+
+  let grid-box = block(
+    width: 100%,
+    above: if is-floating { 0pt } else if in-box { 0.4em } else { 1.05em },
+    below: if is-floating { 0pt } else if in-box { 0.4em } else { 1.05em },
+  )[
+    #layout(bounds => {
+      let max-by-w = if is-margin or bounds.width < 180pt { 1 } else if bounds.width < 320pt { 2 } else { 3 }
+      let eff-cols = calc.max(1, calc.min(req-cols, max-by-w))
+
+      let col-widths = if eff-cols == 1 {
+        (1fr,)
+      } else if eff-cols == 2 {
+        if ratio-key == "1:2" { (1fr, 2fr) }
+        else if ratio-key == "2:1" { (2fr, 1fr) }
+        else { (1fr, 1fr) }
+      } else {
+        if ratio-key == "1:2:1" { (1fr, 2fr, 1fr) }
+        else if ratio-key == "2:1:1" { (2fr, 1fr, 1fr) }
+        else if ratio-key == "1:1:2" { (1fr, 1fr, 2fr) }
+        else { (1fr, 1fr, 1fr) }
+      }
+
+      let avg-cell-w = (bounds.width - (eff-cols - 1) * col-gutter) / eff-cols
+      let cell-compact = is-margin or (avg-cell-w < 210pt)
+
+      grid(
+        columns: col-widths,
+        column-gutter: col-gutter,
+        row-gutter: row-gutter,
+        align: cell-align,
+        ..children.map(child => {
+          show heading: set block(above: 0.4em, below: 0.45em)
+          if cell-compact {
+            set par(justify: false)
+            render-cell-fn(child, cell-compact)
+          } else {
+            render-cell-fn(child, cell-compact)
+          }
+        })
+      )
+    })
+  ]
+
+  if is-floating {
+    place-full-float(blk, grid-box)
+  } else {
+    grid-box
+  }
+}
+
 #let render-single-block(
   blk,
   in-box: false,
@@ -1536,6 +1613,24 @@
           box-breakable
         }
       })
+    } else if blk.type == "grid_group" {
+      render-grid-group(
+        blk,
+        in-box: in-box,
+        inline-full: inline-full,
+        is-margin: is-margin,
+        allow-float: allow-float,
+        render-cell-fn: (child, cell-compact) => render-single-block(
+          child,
+          in-box: true,
+          is-margin: cell-compact,
+          allow-float: false,
+          table-style: table-style,
+          callout-accent: callout-accent,
+          quote-accent: quote-accent,
+          heading-below: heading-below,
+        ),
+      )
     } else if blk.type == "spacer" {
       let h-mm = blk.at("height_mm", default: 8)
       block(height: h-mm * 1mm, width: 100%)[]
@@ -1592,7 +1687,7 @@
       heading-below: heading-below,
     )
 
-    let has-full-float = items.any(it => (it.type in ("figure", "db_chart", "custom_chart", "table", "media_text", "kpi_cards")) and (it.at("layout", default: "column") == "full"))
+    let has-full-float = items.any(it => (it.type in ("figure", "db_chart", "custom_chart", "table", "media_text", "kpi_cards", "grid_group")) and (it.at("layout", default: "column") == "full"))
     let manual-colbreak-idx = items.position(it => it.type == "colbreak")
     let has-internal-colbreak = items.any(it => it.type == "textbox_group" and it.children.any(c => c.type == "colbreak"))
 
@@ -1740,7 +1835,7 @@
     let overflow-idx = none
 
     for (idx, it) in items.enumerate() {
-      let is-full = (it.type in ("figure", "db_chart", "custom_chart", "table", "media_text", "kpi_cards")) and (it.at("layout", default: "column") == "full")
+      let is-full = (it.type in ("figure", "db_chart", "custom_chart", "table", "media_text", "kpi_cards", "grid_group")) and (it.at("layout", default: "column") == "full")
       if not is-full {
         let ih = if it.type == "spacer" {
           (it.at("height_mm", default: 8) * 1mm)
@@ -1775,6 +1870,8 @@
           measure(block(width: bounds.width, render-table-box(b-probe))).height
         } else if it.type == "kpi_cards" {
           measure(block(width: bounds.width, render-kpi-cards-box(b-probe))).height
+        } else if it.type == "grid_group" {
+          measure(block(width: bounds.width, render-single-block(b-probe, inline-full: true))).height
         } else {
           measure(block(width: bounds.width, render-figure-box(b-probe))).height
         }
@@ -1847,16 +1944,21 @@
   let runs = ()
   let curr-cols = ()
     for blk in blocks {
-      let is-full-block = (blk.type in ("figure", "db_chart", "custom_chart", "table", "media_text", "kpi_cards")) and (blk.at("layout", default: "column") == "full")
+      let is-full-block = (blk.type in ("figure", "db_chart", "custom_chart", "table", "media_text", "kpi_cards", "grid_group")) and (blk.at("layout", default: "column") == "full")
       let is-inline-full = false
       if is-full-block {
-        let pos-mode = blk.at("full_position", default: "auto")
+        let pos-mode = blk.at("full_position", default: if blk.type == "grid_group" { "inline" } else { "auto" })
         if pos-mode == "inline" {
           is-inline-full = true
         } else if blk.type == "table" {
           let b-probe = blk
           b-probe.insert("_inline_full", true)
           let measured-h = measure(block(width: bounds.width, render-table-box(b-probe))).height
+          if measured-h > max-float-h {
+            is-inline-full = true
+          }
+        } else if blk.type == "grid_group" {
+          let measured-h = measure(block(width: bounds.width, render-single-block(blk, inline-full: true))).height
           if measured-h > max-float-h {
             is-inline-full = true
           }
@@ -2005,6 +2107,19 @@
           ]
         ]
       ]
+    } else if blk.type == "grid_group" {
+      render-grid-group(
+        blk,
+        in-box: false,
+        inline-full: true,
+        is-margin: is-margin,
+        allow-float: false,
+        render-cell-fn: (child, cell-compact) => render-tufte-single-block(
+          child,
+          is-margin: cell-compact,
+          build-rows-fn: none,
+        ),
+      )
     } else if blk.type == "spacer" {
       let h-mm = blk.at("height_mm", default: 8)
       block(height: h-mm * 1mm, width: 100%)[]
@@ -2162,8 +2277,8 @@
       }
       runs.push((kind: "break"))
     } else {
-      let has-box-visuals = (blk.type == "textbox_group") and blk.children.any(c => c.type in ("figure", "db_chart", "custom_chart", "table", "media_text", "kpi_cards"))
-      let is-full = ((blk.type in ("figure", "db_chart", "custom_chart", "table", "media_text", "kpi_cards", "quote", "footnotes", "glossary", "publications")) and (blk.at("layout", default: "column") == "full")) or ((blk.type == "textbox_group") and (has-box-visuals or blk.at("layout", default: "column") == "full"))
+      let has-box-visuals = (blk.type == "textbox_group") and blk.children.any(c => c.type in ("figure", "db_chart", "custom_chart", "table", "media_text", "kpi_cards", "grid_group"))
+      let is-full = ((blk.type in ("figure", "db_chart", "custom_chart", "table", "media_text", "kpi_cards", "quote", "footnotes", "glossary", "publications")) and (blk.at("layout", default: "column") == "full")) or ((blk.type == "textbox_group") and (has-box-visuals or blk.at("layout", default: "column") == "full")) or (blk.type == "grid_group" and (blk.at("layout", default: "full") == "full" or int(blk.at("columns", default: 2)) >= 2))
       if is-full {
         if curr-grid-items.len() > 0 {
           runs.push((kind: "grid", items: curr-grid-items))

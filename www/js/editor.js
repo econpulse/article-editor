@@ -263,9 +263,11 @@
     // Falls Canvas noch leer ist (Empty-State aktiv) oder noch nicht gerendert wurde: volles Rendering
     if (!canvas || existingCards.length === 0 || existingCards.length !== state.article.blocks.length) {
       const createdIds = [];
-      if (blockType === "textbox_pair") {
-        const bStart = createDefaultBlock("box_start");
-        const bEnd = createDefaultBlock("box_end");
+      if (blockType === "textbox_pair" || blockType === "grid_pair") {
+        const startType = blockType === "grid_pair" ? "grid_start" : "box_start";
+        const endType = blockType === "grid_pair" ? "grid_end" : "box_end";
+        const bStart = createDefaultBlock(startType);
+        const bEnd = createDefaultBlock(endType);
         state.article.blocks.splice(targetIndex, 0, bStart, bEnd);
         createdIds.push(bStart.id, bEnd.id);
       } else {
@@ -285,14 +287,16 @@
     const refCard = targetIndex < existingCards.length ? existingCards[targetIndex] : null;
     const createdIds = [];
 
-    if (blockType === "textbox_pair") {
-      const bStart = createDefaultBlock("box_start");
-      const bEnd = createDefaultBlock("box_end");
+    if (blockType === "textbox_pair" || blockType === "grid_pair") {
+      const startType = blockType === "grid_pair" ? "grid_start" : "box_start";
+      const endType = blockType === "grid_pair" ? "grid_end" : "box_end";
+      const bStart = createDefaultBlock(startType);
+      const bEnd = createDefaultBlock(endType);
       state.article.blocks.splice(targetIndex, 0, bStart, bEnd);
       createdIds.push(bStart.id, bEnd.id);
 
-      const cardStart = buildBlockCardElement(bStart, targetIndex, false);
-      const cardEnd = buildBlockCardElement(bEnd, targetIndex + 1, true);
+      const cardStart = buildBlockCardElement(bStart, targetIndex, false, false);
+      const cardEnd = buildBlockCardElement(bEnd, targetIndex + 1, false, false);
 
       if (refCard) {
         canvas.insertBefore(cardStart, refCard);
@@ -992,14 +996,19 @@
 
     const frag = document.createDocumentFragment();
     let insideBox = false;
+    let insideGrid = false;
     blocks.forEach(function (blk, index) {
       if (blk.type === "box_start") {
         insideBox = true;
+      } else if (blk.type === "grid_start") {
+        insideGrid = true;
       }
-      const card = buildBlockCardElement(blk, index, insideBox);
+      const card = buildBlockCardElement(blk, index, insideBox, insideGrid);
       frag.appendChild(card);
       if (blk.type === "box_end") {
         insideBox = false;
+      } else if (blk.type === "grid_end") {
+        insideGrid = false;
       }
     });
     canvas.appendChild(frag);
@@ -1126,18 +1135,27 @@
     const total = cardElements.length;
 
     let insideBox = false;
+    let insideGrid = false;
     cardElements.forEach(function (card, index) {
       const blk = state.article.blocks[index];
       if (!blk) return;
       card.dataset.blockIndex = index;
 
-      const isMarker = blk.type === "box_start" || blk.type === "box_end";
+      const isBoxMarker = blk.type === "box_start" || blk.type === "box_end";
+      const isGridMarker = blk.type === "grid_start" || blk.type === "grid_end";
       if (blk.type === "box_start") insideBox = true;
+      if (blk.type === "grid_start") insideGrid = true;
 
-      if (insideBox && !isMarker) {
+      if (insideBox && !isBoxMarker) {
         card.classList.add("block-inside-textbox");
       } else {
         card.classList.remove("block-inside-textbox");
+      }
+
+      if (insideGrid && !isGridMarker) {
+        card.classList.add("block-inside-grid");
+      } else {
+        card.classList.remove("block-inside-grid");
       }
 
       // Nummerierung im Badge anpassen
@@ -1174,6 +1192,7 @@
       updateCardAnchorBadges(card, blk, anchorCountMap);
 
       if (blk.type === "box_end") insideBox = false;
+      if (blk.type === "grid_end") insideGrid = false;
     });
   }
 
@@ -1207,15 +1226,19 @@
     reindexCanvasCards(canvas);
   }
 
-  function buildBlockCardElement(blk, index, insideBox) {
-    const isMarker = blk.type === "box_start" || blk.type === "box_end";
+  function buildBlockCardElement(blk, index, insideBox, insideGrid) {
+    const isBoxMarker = blk.type === "box_start" || blk.type === "box_end";
+    const isGridMarker = blk.type === "grid_start" || blk.type === "grid_end";
+    const isBodylessMarker = blk.type === "box_start" || blk.type === "box_end" || blk.type === "grid_end";
     const isSelected = state.selectedBlockIds.has(blk.id);
     const card = document.createElement("div");
     card.className =
       "cms-block-card block-type-" +
       blk.type +
-      (insideBox && !isMarker ? " block-inside-textbox" : "") +
-      (isMarker ? " block-textbox-marker" : "") +
+      (insideBox && !isBoxMarker ? " block-inside-textbox" : "") +
+      (insideGrid && !isGridMarker ? " block-inside-grid" : "") +
+      (isBoxMarker ? " block-textbox-marker" : "") +
+      (isGridMarker ? " block-grid-marker" : "") +
       (isSelected ? " is-selected sortable-selected" : "");
     card.dataset.blockId = blk.id;
     card.dataset.blockIndex = index;
@@ -1450,7 +1473,7 @@
     // Verankerungs-Badges initialisieren
     updateCardAnchorBadges(card, blk);
 
-    if (isMarker) {
+    if (isBodylessMarker) {
       card.appendChild(createInlineInserterElement(index + 1, false));
       return card;
     }
@@ -1469,6 +1492,7 @@
       table: buildTableBlockBody,
       media_text: buildMediaTextBlockBody,
       kpi_cards: E.buildKpiCardsBlockBody,
+      grid_start: buildGridStartBlockBody,
       spacer: buildSpacerBlockBody,
       colbreak: buildColbreakBlockBody,
       quote: buildQuoteBlockBody,
@@ -1652,6 +1676,140 @@
       markDirty();
     });
     container.appendChild(addBtn);
+  }
+
+  function buildGridStartBlockBody(body, blk) {
+    const row = document.createElement("div");
+    row.style.cssText = "display:flex;flex-wrap:wrap;gap:10px 14px;align-items:center;font-size:12.5px;";
+
+    function mkField(labelTxt, controlEl) {
+      const wrap = document.createElement("label");
+      wrap.style.cssText = "display:inline-flex;align-items:center;gap:6px;font-weight:500;color:#002855;";
+      const span = document.createElement("span");
+      span.textContent = labelTxt;
+      wrap.appendChild(span);
+      wrap.appendChild(controlEl);
+      return wrap;
+    }
+
+    const colsSel = document.createElement("select");
+    colsSel.className = "form-select form-select-sm";
+    colsSel.style.width = "auto";
+    [
+      { v: 2, l: "2 Spalten (Umbruch nach 2)" },
+      { v: 3, l: "3 Spalten (Umbruch nach 3)" },
+    ].forEach(function (opt) {
+      const o = document.createElement("option");
+      o.value = String(opt.v);
+      o.textContent = opt.l;
+      colsSel.appendChild(o);
+    });
+    colsSel.value = String(Number(blk.columns) >= 3 ? 3 : 2);
+
+    const ratioSel = document.createElement("select");
+    ratioSel.className = "form-select form-select-sm";
+    ratioSel.style.width = "auto";
+
+    function syncRatioOptions() {
+      const n = Number(blk.columns) >= 3 ? 3 : 2;
+      const opts = n === 3
+        ? [
+            { v: "equal", l: "Gleich (1 : 1 : 1)" },
+            { v: "1:2:1", l: "Mitte breit (1 : 2 : 1)" },
+            { v: "2:1:1", l: "Links breit (2 : 1 : 1)" },
+            { v: "1:1:2", l: "Rechts breit (1 : 1 : 2)" },
+          ]
+        : [
+            { v: "equal", l: "Gleich (1 : 1)" },
+            { v: "1:2", l: "Rechts breit (1 : 2)" },
+            { v: "2:1", l: "Links breit (2 : 1)" },
+          ];
+      ratioSel.innerHTML = "";
+      opts.forEach(function (opt) {
+        const o = document.createElement("option");
+        o.value = opt.v;
+        o.textContent = opt.l;
+        ratioSel.appendChild(o);
+      });
+      const validVals = opts.map(function (o) { return o.v; });
+      if (validVals.indexOf(blk.column_ratios) === -1) {
+        blk.column_ratios = "equal";
+      }
+      ratioSel.value = blk.column_ratios || "equal";
+    }
+    syncRatioOptions();
+
+    colsSel.addEventListener("change", function () {
+      blk.columns = Number(colsSel.value) >= 3 ? 3 : 2;
+      syncRatioOptions();
+      markDirty();
+    });
+    ratioSel.addEventListener("change", function () {
+      blk.column_ratios = ratioSel.value;
+      markDirty();
+    });
+
+    const valignSel = document.createElement("select");
+    valignSel.className = "form-select form-select-sm";
+    valignSel.style.width = "auto";
+    [
+      { v: "top", l: "Oben bündig" },
+      { v: "horizon", l: "Mittig" },
+      { v: "bottom", l: "Unten bündig" },
+    ].forEach(function (opt) {
+      const o = document.createElement("option");
+      o.value = opt.v;
+      o.textContent = opt.l;
+      valignSel.appendChild(o);
+    });
+    valignSel.value = blk.vertical_align || "top";
+    valignSel.addEventListener("change", function () {
+      blk.vertical_align = valignSel.value;
+      markDirty();
+    });
+
+    const gutterSel = document.createElement("select");
+    gutterSel.className = "form-select form-select-sm";
+    gutterSel.style.width = "auto";
+    [
+      { v: "normal", l: "Normal" },
+      { v: "compact", l: "Kompakt" },
+    ].forEach(function (opt) {
+      const o = document.createElement("option");
+      o.value = opt.v;
+      o.textContent = opt.l;
+      gutterSel.appendChild(o);
+    });
+    gutterSel.value = blk.gutter || "normal";
+    gutterSel.addEventListener("change", function () {
+      blk.gutter = gutterSel.value;
+      markDirty();
+    });
+
+    const layoutSel = document.createElement("select");
+    layoutSel.className = "form-select form-select-sm";
+    layoutSel.style.width = "auto";
+    [
+      { v: "full", l: "Volle Breite" },
+      { v: "column", l: "Spaltenbreite" },
+    ].forEach(function (opt) {
+      const o = document.createElement("option");
+      o.value = opt.v;
+      o.textContent = opt.l;
+      layoutSel.appendChild(o);
+    });
+    layoutSel.value = blk.layout || "full";
+    layoutSel.addEventListener("change", function () {
+      blk.layout = layoutSel.value;
+      markDirty();
+    });
+
+    row.appendChild(mkField("Raster:", colsSel));
+    row.appendChild(mkField("Breiten:", ratioSel));
+    row.appendChild(mkField("Ausrichtung:", valignSel));
+    row.appendChild(mkField("Abstand:", gutterSel));
+    row.appendChild(mkField("Layout:", layoutSel));
+    body.appendChild(row);
   }
 
   function buildHeadingBlockBody(container, blk) {

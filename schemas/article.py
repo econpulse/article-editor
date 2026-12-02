@@ -104,6 +104,66 @@ class BoxEndBlock(BaseModel):
     type: Literal["box_end"] = "box_end"
 
 
+GridColumnRatio = Literal["equal", "1:2", "2:1", "1:2:1", "2:1:1", "1:1:2"]
+GridVerticalAlign = Literal["top", "horizon", "bottom"]
+GridGutterMode = Literal["normal", "compact"]
+
+
+class GridStartBlock(BaseModel):
+    id: str = Field(default_factory=_new_block_id)
+    type: Literal["grid_start"] = "grid_start"
+    columns: int = Field(default=2, ge=2, le=3)
+    column_ratios: GridColumnRatio = Field(default="equal")
+    vertical_align: GridVerticalAlign = Field(default="top")
+    gutter: GridGutterMode = Field(default="normal")
+    layout: Literal["column", "full"] = Field(default="full")
+    full_position: FullPositionMode = Field(default="inline")
+
+    @field_validator("columns", mode="before")
+    @classmethod
+    def validate_grid_columns(cls, v: Any) -> int:
+        try:
+            n = int(v)
+        except (TypeError, ValueError):
+            return 2
+        return 3 if n >= 3 else 2
+
+    @field_validator("column_ratios", mode="before")
+    @classmethod
+    def validate_grid_ratios(cls, v: Any) -> str:
+        s = str(v or "equal").strip()
+        return s if s in ("equal", "1:2", "2:1", "1:2:1", "2:1:1", "1:1:2") else "equal"
+
+    @field_validator("vertical_align", mode="before")
+    @classmethod
+    def validate_grid_valign(cls, v: Any) -> str:
+        s = str(v or "top").strip().lower()
+        return s if s in ("top", "horizon", "bottom") else "top"
+
+    @field_validator("gutter", mode="before")
+    @classmethod
+    def validate_grid_gutter(cls, v: Any) -> str:
+        s = str(v or "normal").strip().lower()
+        return s if s in ("normal", "compact") else "normal"
+
+    @field_validator("layout", mode="before")
+    @classmethod
+    def validate_grid_layout(cls, v: Any) -> str:
+        s = str(v or "full").strip().lower()
+        return s if s in ("column", "full") else "full"
+
+    @field_validator("full_position", mode="before")
+    @classmethod
+    def validate_grid_full_pos(cls, v: Any) -> str:
+        s = str(v or "inline").strip().lower()
+        return s if s in ("auto", "top", "bottom", "inline") else "inline"
+
+
+class GridEndBlock(BaseModel):
+    id: str = Field(default_factory=_new_block_id)
+    type: Literal["grid_end"] = "grid_end"
+
+
 FullPositionMode = Literal["auto", "top", "bottom", "inline"]
 MediaShareMode = Literal["no", "internal", "external"]
 
@@ -1062,6 +1122,8 @@ ContentBlock = Union[
     CalloutBlock,
     BoxStartBlock,
     BoxEndBlock,
+    GridStartBlock,
+    GridEndBlock,
     SpacerBlock,
     ColbreakBlock,
     QuoteBlock,
@@ -1085,6 +1147,8 @@ _KNOWN_BLOCK_TYPES = {
     "callout",
     "box_start",
     "box_end",
+    "grid_start",
+    "grid_end",
     "spacer",
     "colbreak",
     "quote",

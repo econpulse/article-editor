@@ -336,6 +336,43 @@
       margin-bottom: 0;
     }
 
+    .blk-grid-group {
+      display: grid;
+      gap: 20px;
+      margin: 1.2em 0;
+      align-items: start;
+    }
+
+    .blk-grid-group.is-compact {
+      gap: 12px;
+    }
+
+    .blk-grid-group.valign-center {
+      align-items: center;
+    }
+
+    .blk-grid-group.valign-end {
+      align-items: end;
+    }
+
+    .blk-grid-cell {
+      min-width: 0;
+    }
+
+    .blk-grid-cell > *:first-child {
+      margin-top: 0;
+    }
+
+    .blk-grid-cell > *:last-child {
+      margin-bottom: 0;
+    }
+
+    @media (max-width: 768px) {
+      .blk-grid-group {
+        grid-template-columns: 1fr !important;
+      }
+    }
+
     .blk-callout {
       break-inside: avoid;
       /* NOTIZ (vorherige Farbe): var(--lukb-surface) (#F4F7FA) */
@@ -1353,6 +1390,47 @@
         </div>
       </div>
       {% endif %}
+
+    {% elif blk.type == "textbox_group" %}
+      <div class="blk-richtext-textbox">
+        {% for child in blk.children %}
+          {{ render_single_block(child, in_box=true) }}
+        {% endfor %}
+      </div>
+
+    {% elif blk.type == "grid_group" %}
+      {% set req_cols = blk.columns | default(2) | int %}
+      {% set ratios = blk.column_ratios | default("equal") %}
+      {% if req_cols >= 3 %}
+        {% if ratios == "1:2:1" %}
+          {% set grid_cols_css = "1fr 2fr 1fr" %}
+        {% elif ratios == "2:1:1" %}
+          {% set grid_cols_css = "2fr 1fr 1fr" %}
+        {% elif ratios == "1:1:2" %}
+          {% set grid_cols_css = "1fr 1fr 2fr" %}
+        {% else %}
+          {% set grid_cols_css = "repeat(3, minmax(0, 1fr))" %}
+        {% endif %}
+      {% else %}
+        {% if ratios == "1:2" %}
+          {% set grid_cols_css = "1fr 2fr" %}
+        {% elif ratios == "2:1" %}
+          {% set grid_cols_css = "2fr 1fr" %}
+        {% else %}
+          {% set grid_cols_css = "repeat(2, minmax(0, 1fr))" %}
+        {% endif %}
+      {% endif %}
+      {% set valign = blk.vertical_align | default("top") %}
+      {% set valign_cls = "valign-center" if valign == "horizon" else ("valign-end" if valign == "bottom" else "") %}
+      {% set gutter_cls = "is-compact" if (blk.gutter | default("normal")) == "compact" else "" %}
+      <div class="blk-grid-group {{ valign_cls }} {{ gutter_cls }} {% if blk.layout == 'full' and not in_box %}blk-full-span{% endif %}"
+           style="grid-template-columns: {{ grid_cols_css }};">
+        {% for child in blk.children %}
+          <div class="blk-grid-cell">
+            {{ render_single_block(child, in_box=true) }}
+          </div>
+        {% endfor %}
+      </div>
 
     {% elif blk.type == "publications" %}
       <div class="blk-publications {% if blk.layout == 'full' and not in_box %}blk-full-span{% endif %}">

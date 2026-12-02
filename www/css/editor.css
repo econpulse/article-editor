@@ -1140,6 +1140,36 @@ h1, h2, h3, h4, h5, h6, strong, b, label, .font-medium {
   background: #EBF3FA;
 }
 
+/* Grid-Bereich Start-/End-Marken & eingerückte Blöcke im Editor */
+.cms-block-card.block-grid-marker {
+  background: #F0F9FF;
+  border: 1.5px dashed #009FE3;
+  border-left: 5px solid #009FE3;
+  box-shadow: none;
+}
+
+.cms-block-card.block-grid-marker .block-header-bar {
+  background: transparent;
+  border-bottom: none;
+  border-radius: var(--radius-md);
+  padding: 6px 12px;
+}
+
+.cms-block-card.block-grid-marker .block-body {
+  padding: 6px 12px 10px 12px;
+}
+
+.cms-block-card.block-inside-grid {
+  margin-left: 18px;
+  background: #F7FCFF;
+  border-color: #93D5F6;
+  box-shadow: inset 3px 0 0 #009FE3, var(--shadow-card);
+}
+
+.cms-block-card.block-inside-grid .block-header-bar {
+  background: #EAF7FE;
+}
+
 .sortable-ghost {
   opacity: 0.35;
   background: #DCEBFA !important;

@@ -155,35 +155,71 @@ def _extension_for_mime(mime_type: str, filename: str) -> str:
 
 def _group_blocks_into_render_items(blocks: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """
-    Gruppiert eine flache Liste von Inhaltsblöcken anhand von `box_start`- und `box_end`-Marken:
-    Alle Blöcke zwischen einer Start-Marke (`box_start`) und einer End-Marke (`box_end`)
-    werden zu einem gemeinsamen Container `{"type": "textbox_group", "children": [...]}` zusammengefasst.
+    Gruppiert eine flache Liste von Inhaltsblöcken anhand von `box_start`/`box_end` sowie
+    `grid_start`/`grid_end` mittels Stack:
+    - Blöcke zwischen `box_start` und `box_end` -> `{"type": "textbox_group", "children": [...]}`
+    - Blöcke zwischen `grid_start` und `grid_end` -> `{"type": "grid_group", "children": [...], ...}`
+    Unterstützt auch Kombinationen (z. B. Grid in einer Box oder Box in einer Grid-Zelle).
     """
     grouped: list[dict[str, Any]] = []
-    current_box_children: list[dict[str, Any]] | None = None
-    current_box_id: str = ""
+    stack: list[dict[str, Any]] = []
+
+    def _emit_container(container: dict[str, Any]) -> None:
+        if stack:
+            stack[-1]["children"].append(container)
+        else:
+            grouped.append(container)
+
+    def _close_top_if_nonempty() -> None:
+        top = stack.pop()
+        if top["children"]:
+            _emit_container(top)
+
+    def _close_until(target_type: str) -> None:
+        idx = next((i for i in range(len(stack) - 1, -1, -1) if stack[i]["type"] == target_type), -1)
+        if idx < 0:
+            return
+        while len(stack) - 1 > idx:
+            _close_top_if_nonempty()
+        top = stack.pop()
+        _emit_container(top)
 
     for blk in blocks:
         btype = blk.get("type")
         if btype == "box_start":
-            if current_box_children is not None:
-                if current_box_children:
-                    grouped.append({"type": "textbox_group", "id": current_box_id, "children": current_box_children})
-            current_box_children = []
-            current_box_id = str(blk.get("id", "") or "")
+            if stack and stack[-1]["type"] == "textbox_group":
+                _close_top_if_nonempty()
+            stack.append({
+                "type": "textbox_group",
+                "id": str(blk.get("id", "") or ""),
+                "children": [],
+            })
         elif btype == "box_end":
-            if current_box_children is not None:
-                grouped.append({"type": "textbox_group", "id": current_box_id, "children": current_box_children})
-                current_box_children = None
-                current_box_id = ""
+            _close_until("textbox_group")
+        elif btype == "grid_start":
+            if stack and stack[-1]["type"] == "grid_group":
+                _close_top_if_nonempty()
+            stack.append({
+                "type": "grid_group",
+                "id": str(blk.get("id", "") or ""),
+                "columns": int(blk.get("columns", 2) or 2),
+                "column_ratios": str(blk.get("column_ratios", "equal") or "equal"),
+                "vertical_align": str(blk.get("vertical_align", "top") or "top"),
+                "gutter": str(blk.get("gutter", "normal") or "normal"),
+                "layout": str(blk.get("layout", "full") or "full"),
+                "full_position": str(blk.get("full_position", "inline") or "inline"),
+                "children": [],
+            })
+        elif btype == "grid_end":
+            _close_until("grid_group")
         else:
-            if current_box_children is not None:
-                current_box_children.append(blk)
+            if stack:
+                stack[-1]["children"].append(blk)
             else:
                 grouped.append(blk)
 
-    if current_box_children is not None and current_box_children:
-        grouped.append({"type": "textbox_group", "id": current_box_id, "children": current_box_children})
+    while stack:
+        _close_top_if_nonempty()
 
     return grouped
 
@@ -222,19 +258,17 @@ def extract_glossary_terms_from_article(blocks: list[dict[str, Any]]) -> list[di
             if term and tip and term not in terms_dict:
                 terms_dict[term] = tip
 
-    for blk in blocks:
-        if blk.get("type") in ("richtext", "callout"):
-            _scan_text(blk.get("html", ""))
-        elif blk.get("type") == "media_text":
-            _scan_text(blk.get("html", ""))
-            _scan_text(blk.get("aside_html", ""))
-        elif blk.get("type") == "textbox_group":
-            for child in blk.get("children", []):
-                if child.get("type") in ("richtext", "callout"):
-                    _scan_text(child.get("html", ""))
-                elif child.get("type") == "media_text":
-                    _scan_text(child.get("html", ""))
-                    _scan_text(child.get("aside_html", ""))
+    def _scan_block_list(blk_list: list[dict[str, Any]]) -> None:
+        for blk in blk_list:
+            if blk.get("type") in ("richtext", "callout"):
+                _scan_text(blk.get("html", ""))
+            elif blk.get("type") == "media_text":
+                _scan_text(blk.get("html", ""))
+                _scan_text(blk.get("aside_html", ""))
+            elif blk.get("type") in ("textbox_group", "grid_group"):
+                _scan_block_list(blk.get("children", []))
+
+    _scan_block_list(blocks)
 
     items = [{"term": k, "definition": v} for k, v in terms_dict.items()]
     items.sort(key=lambda x: x["term"].lower())
@@ -2098,6 +2132,32 @@ def render_docx_bytes(doc_model: ArticleDocument) -> bytes:
             for child in blk.get("children", []):
                 _render_block(cell, child)
             container.add_paragraph().paragraph_format.space_after = Pt(4)
+
+        elif btype == "grid_group":
+            children = blk.get("children", [])
+            if children:
+                cols_n = max(1, min(3, int(blk.get("columns", 2) or 2)))
+                rows_n = (len(children) + cols_n - 1) // cols_n
+                tbl = container.add_table(rows=rows_n, cols=cols_n)
+                tbl.alignment = WD_TABLE_ALIGNMENT.CENTER
+                tblPr = tbl._tbl.tblPr
+                tblPr.append(
+                    parse_xml(
+                        f'<w:tblBorders {nsdecls("w")}>'
+                        f'<w:top w:val="none"/><w:left w:val="none"/>'
+                        f'<w:bottom w:val="none"/><w:right w:val="none"/>'
+                        f'<w:insideH w:val="none"/><w:insideV w:val="none"/>'
+                        f'</w:tblBorders>'
+                    )
+                )
+                for idx, child in enumerate(children):
+                    r_i = idx // cols_n
+                    c_i = idx % cols_n
+                    cell = tbl.rows[r_i].cells[c_i]
+                    cell.vertical_alignment = WD_ALIGN_VERTICAL.TOP
+                    _set_docx_cell_margins(cell, top=60, bottom=60, left=80, right=80)
+                    _render_block(cell, child)
+                container.add_paragraph().paragraph_format.space_after = Pt(4)
 
     for item in grouped_blocks:
         _render_block(doc, item)

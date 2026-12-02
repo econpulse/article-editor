@@ -1433,6 +1433,24 @@
         type: "box_end",
       };
     }
+    if (type === "grid_start") {
+      return {
+        id: uid("blk"),
+        type: "grid_start",
+        columns: 2,
+        column_ratios: "equal",
+        vertical_align: "top",
+        gutter: "normal",
+        layout: "full",
+        full_position: "inline",
+      };
+    }
+    if (type === "grid_end") {
+      return {
+        id: uid("blk"),
+        type: "grid_end",
+      };
+    }
     if (type === "spacer") {
       return {
         id: uid("blk"),
@@ -1525,6 +1543,10 @@
         return "▼ START: Farbliche Textbox (alle Blöcke bis ENDE liegen in dieser Box)";
       case "box_end":
         return "▲ ENDE: Farbliche Textbox";
+      case "grid_start":
+        return "▼ START: Grid-Bereich (Blöcke bis ENDE nebeneinander)";
+      case "grid_end":
+        return "▲ ENDE: Grid-Bereich";
       case "spacer":
         return "Vertikaler Abstand (Spacer)";
       case "colbreak":
@@ -1573,6 +1595,7 @@
       group: "Layout & Struktur",
       items: [
         { type: "textbox_pair", label: "Farbliche Textbox", icon: "📦" },
+        { type: "grid_pair", label: "Grid-Bereich (2/3-spaltig)", icon: "▦" },
         { type: "spacer", label: "Abstand (Spacer)", icon: "↕" },
         { type: "colbreak", label: "Spalten- / Seitenumbruch", icon: "⇥" },
         { type: "divider", label: "Trennlinie", icon: "➖" },
@@ -1701,7 +1724,7 @@
       let foundMatch = false;
       allBlocks.forEach(function (b, bIdx) {
         if (!b || b.id === blk.id) return;
-        if (b.type === "spacer" || b.type === "colbreak" || b.type === "divider" || b.type === "box_start" || b.type === "box_end") return;
+        if (b.type === "spacer" || b.type === "colbreak" || b.type === "divider" || b.type === "box_start" || b.type === "box_end" || b.type === "grid_start" || b.type === "grid_end") return;
         if ((b.type === "figure" || b.type === "db_chart" || b.type === "custom_chart" || b.type === "table" || b.type === "media_text" || b.type === "kpi_cards") && (b.layout || "column") === "column") return;
 
         let label = (bIdx + 1) + ". ";

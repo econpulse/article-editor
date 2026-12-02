@@ -54,6 +54,12 @@ TOOLBAR_BLOCKS: list[BlockButtonDef] = [
         style="border-color:#002855;background:#EBF3FA;color:#002855;",
     ),
     BlockButtonDef(
+        "grid_pair",
+        "+ Grid-Bereich (Start & Ende)",
+        title="Fügt einen 2- oder 3-spaltigen Grid-Bereich ein (beliebige Blöcke nebeneinander darstellen)",
+        style="border-color:#009FE3;background:#F0F9FF;color:#002855;",
+    ),
+    BlockButtonDef(
         "spacer",
         "+ Abstand",
         title="Fügt einen einstellbaren vertikalen Abstandhalter (Spacer in mm) ein",
