@@ -43,194 +43,10 @@
   function uid() { return E.uid.apply(this, arguments); }
   function updateLiveStatsCounter() { return E.updateLiveStatsCounter.apply(this, arguments); }
 
-  function renderMetadataForm() {
-    if (!state.article) return;
-    const meta = state.article.metadata || {};
-
-    const setVal = (id, val) => {
-      const el = document.getElementById(id);
-      if (el && document.activeElement !== el) {
-        el.value = val != null ? val : "";
-      }
-    };
-
-    setVal("meta-template-id", state.article.template_id || "investment_focus");
-    setVal("meta-status", state.article.status || "draft");
-    setVal("meta-category", meta.category || "");
-    setVal("meta-header-series", meta.header_series || "Investment Office News");
-    setVal("meta-pub-date", meta.publication_date || "");
-    setVal("meta-title", meta.title || "");
-    setVal("meta-subtitle", meta.subtitle || "");
-    setVal("meta-lead", meta.lead || "");
-    setVal("meta-disclaimer", meta.disclaimer || "");
-
-    renderAuthorsList();
-    renderTagsList();
-    updateLiveStatsCounter();
-  }
-
-  function renderTagsList() {
-    const container = document.getElementById("meta-tags-container");
-    if (!container || !state.article) return;
-    container.innerHTML = "";
-
-    if (!Array.isArray(state.article.metadata.tags)) {
-      state.article.metadata.tags = [];
-    }
-
-    state.article.metadata.tags.forEach(function (tag, idx) {
-      const chip = document.createElement("span");
-      chip.className = "tag-chip";
-      chip.textContent = tag;
-
-      const del = document.createElement("span");
-      del.className = "tag-chip-del";
-      del.textContent = "✕";
-      del.title = "Tag entfernen";
-      del.addEventListener("click", function () {
-        state.article.metadata.tags.splice(idx, 1);
-        renderTagsList();
-        markDirty();
-      });
-
-      chip.appendChild(del);
-      container.appendChild(chip);
-    });
-  }
-
-  function renderAuthorsList() {
-    const container = document.getElementById("meta-authors-container");
-    if (!container || !state.article) return;
-    if (container._authorsSortable) {
-      container._authorsSortable.destroy();
-      container._authorsSortable = null;
-    }
-    container.innerHTML = "";
-
-    const authors = state.article.metadata.authors || [];
-    authors.forEach(function (author, idx) {
-      const row = document.createElement("div");
-      row.className = "author-row-item";
-
-      const dragHandle = document.createElement("span");
-      dragHandle.className = "author-drag-handle";
-      dragHandle.title = "Ziehen zum Umsortieren (Drag & Drop)";
-      dragHandle.textContent = "⋮⋮";
-
-      const nameInput = document.createElement("input");
-      nameInput.type = "text";
-      nameInput.className = "cms-input";
-      nameInput.placeholder = "Titel Vorname Name";
-      nameInput.value = author.name || "";
-      nameInput.addEventListener("input", function () {
-        state.article.metadata.authors[idx].name = nameInput.value;
-        markDirty();
-      });
-
-      const roleInput = document.createElement("input");
-      roleInput.type = "text";
-      roleInput.className = "cms-input";
-      roleInput.placeholder = "Funktion (z.B. Chief Investment Officer)";
-      roleInput.value = author.role || "";
-      roleInput.addEventListener("input", function () {
-        state.article.metadata.authors[idx].role = roleInput.value;
-        markDirty();
-      });
-
-      const delBtn = document.createElement("button");
-      delBtn.type = "button";
-      delBtn.className = "btn-icon-only danger";
-      delBtn.title = "Autor entfernen";
-      delBtn.innerHTML = "✕";
-      delBtn.addEventListener("click", function () {
-        state.article.metadata.authors.splice(idx, 1);
-        renderAuthorsList();
-        markDirty();
-      });
-
-      row.appendChild(dragHandle);
-      row.appendChild(nameInput);
-      row.appendChild(roleInput);
-      row.appendChild(delBtn);
-      container.appendChild(row);
-    });
-
-    if (typeof window.Sortable !== "undefined" && authors.length > 1) {
-      container._authorsSortable = window.Sortable.create(container, {
-        handle: ".author-drag-handle",
-        draggable: ".author-row-item",
-        animation: 150,
-        ghostClass: "sortable-ghost",
-        onEnd: function (evt) {
-          if (evt.oldIndex == null || evt.newIndex == null || evt.oldIndex === evt.newIndex) return;
-          const list = state.article.metadata.authors;
-          const moved = list.splice(evt.oldIndex, 1)[0];
-          list.splice(evt.newIndex, 0, moved);
-          renderAuthorsList();
-          markDirty();
-        },
-      });
-    }
-  }
-
-  function bindMetadataStaticListeners() {
-    const bindField = (id, setter) => {
-      const el = document.getElementById(id);
-      if (!el) return;
-      el.addEventListener("input", function () {
-        if (!state.article) return;
-        setter(el.value);
-        markDirty();
-      });
-    };
-
-    bindField("meta-template-id", (v) => (state.article.template_id = v));
-    bindField("meta-status", (v) => (state.article.status = v));
-    bindField("meta-category", (v) => (state.article.metadata.category = v));
-    bindField("meta-header-series", (v) => (state.article.metadata.header_series = v));
-    bindField("meta-pub-date", (v) => (state.article.metadata.publication_date = v));
-    bindField("meta-title", (v) => (state.article.metadata.title = v));
-    bindField("meta-subtitle", (v) => (state.article.metadata.subtitle = v));
-    bindField("meta-lead", (v) => (state.article.metadata.lead = v));
-    bindField("meta-disclaimer", (v) => (state.article.metadata.disclaimer = v));
-
-    const addAuthorBtn = document.getElementById("btn-add-author");
-    if (addAuthorBtn) {
-      addAuthorBtn.addEventListener("click", function () {
-        if (!state.article) return;
-        if (!Array.isArray(state.article.metadata.authors)) {
-          state.article.metadata.authors = [];
-        }
-        state.article.metadata.authors.push({ name: "", role: "" });
-        renderAuthorsList();
-        markDirty();
-      });
-    }
-
-    const tagInput = document.getElementById("meta-tag-input");
-    if (tagInput) {
-      tagInput.addEventListener("keydown", function (e) {
-        if (!state.article) return;
-        if (!Array.isArray(state.article.metadata.tags)) {
-          state.article.metadata.tags = [];
-        }
-        if (e.key === "Enter" || e.key === ",") {
-          e.preventDefault();
-          const val = tagInput.value.replace(/,/g, "").trim();
-          if (val && !state.article.metadata.tags.includes(val)) {
-            state.article.metadata.tags.push(val);
-            tagInput.value = "";
-            renderTagsList();
-            markDirty();
-          }
-        } else if (e.key === "Backspace" && !tagInput.value && state.article.metadata.tags.length > 0) {
-          state.article.metadata.tags.pop();
-          renderTagsList();
-          markDirty();
-        }
-      });
-    }
-  }
+  function bindMetadataStaticListeners() { return E.bindMetadataStaticListeners.apply(this, arguments); }
+  function renderAuthorsList() { return E.renderAuthorsList.apply(this, arguments); }
+  function renderMetadataForm() { return E.renderMetadataForm.apply(this, arguments); }
+  function renderTagsList() { return E.renderTagsList.apply(this, arguments); }
 
   function getCardCurrentIndex(cardOrId) {
     if (!state.article || !state.article.blocks) return -1;
@@ -3106,7 +2922,6 @@
     autoScrollRaf: autoScrollRaf,
     autoScrollVelocity: autoScrollVelocity,
     bindAddBlockButtons: bindAddBlockButtons,
-    bindMetadataStaticListeners: bindMetadataStaticListeners,
     buildBlockCardElement: buildBlockCardElement,
     buildFigureBlockBody: buildFigureBlockBody,
     buildFootnotesBlockBody: buildFootnotesBlockBody,
@@ -3129,10 +2944,7 @@
     registerShinyHandlers: registerShinyHandlers,
     reindexCanvasCards: reindexCanvasCards,
     reorderCanvasCardsFromState: reorderCanvasCardsFromState,
-    renderAuthorsList: renderAuthorsList,
     renderBlocksCanvas: renderBlocksCanvas,
-    renderMetadataForm: renderMetadataForm,
-    renderTagsList: renderTagsList,
     startEditorAutoScroll: startEditorAutoScroll,
     stopEditorAutoScroll: stopEditorAutoScroll,
     syncBlockOrderFromDOM: syncBlockOrderFromDOM,

@@ -299,7 +299,9 @@
         blk.aside_html = "";
       } else if (!blk.aside_html) {
         blk.aside_html = "<p>Produktname / ISIN</p>";
-        rtAside.editor.innerHTML = blk.aside_html;
+        if (rtAside && rtAside.editable) {
+          rtAside.editable.innerHTML = blk.aside_html;
+        }
       }
       markDirty();
     });

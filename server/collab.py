@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import html
 import logging
 from typing import Any
 from shiny import Session
@@ -490,7 +491,7 @@ async def broadcast_preview_to_coauthors(
         try:
             shared_html = await asyncio.to_thread(render_web_html, doc)
         except Exception as exc:
-            shared_html = f"<pre>Fehler beim HTML-Rendering: {exc}</pre>"
+            shared_html = f"<pre>Fehler beim HTML-Rendering: {html.escape(str(exc))}</pre>"
 
     any_peer_needs_typst = any(
         bool(info.get("auto_preview", True)) and info.get("preview_mode", "pdf") == "pdf"

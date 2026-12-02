@@ -741,7 +741,7 @@
     const editable = document.createElement("div");
     editable.className = "richtext-editable";
     editable.contentEditable = "true";
-    editable.innerHTML = initialHtml || "<p></p>";
+    editable.innerHTML = sanitizeRichTextHtml(initialHtml || "<p></p>") || "<p></p>";
 
     const commands = [
       { cmd: "bold", label: "B", title: "Fett (Yoga Sans Medium)" },

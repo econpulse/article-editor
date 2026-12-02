@@ -283,6 +283,16 @@ def get_global_rights(username: str | None) -> dict[str, bool]:
     env_pub = u in PORTAL_PUBLISHERS
     db_rights = _lookup_db_global_rights(u)
 
+    # Deaktivierte Konten in io_user_roles verlieren alle Rechte (ausser explizite Start-Admins in PORTAL_ADMINS)
+    if not env_admin:
+        try:
+            from database.permissions import is_user_active
+
+            if not is_user_active(u):
+                return {"is_admin": False, "can_publish": False}
+        except Exception:
+            pass
+
     if env_admin or env_pub or db_rights is not None:
         db_admin = bool(db_rights[0]) if db_rights is not None else False
         db_pub = bool(db_rights[1]) if db_rights is not None else False

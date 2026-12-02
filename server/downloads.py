@@ -46,7 +46,7 @@ def register_download_handlers(
             return False
         if get_current_user is None:
             return True
-        return check_article_permission(doc.id, get_current_user(), "read")
+        return check_article_permission(doc.id, get_current_user(), "read", allow_admin_override=True)
 
     # Posit Connect Static Bundle Download (.tar.gz)
     @render.download_button(

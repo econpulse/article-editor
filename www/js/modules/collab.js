@@ -422,7 +422,10 @@
           if (existingCard && (blk.type === "richtext" || blk.type === "callout") && locBlk && locBlk.type === blk.type) {
             const editable = existingCard.querySelector(".richtext-editable");
             if (editable && editable !== document.activeElement && editable.innerHTML !== blk.html) {
-              editable.innerHTML = blk.html || "<p></p>";
+              const safeHtml = typeof E.sanitizeRichTextHtml === "function"
+                ? E.sanitizeRichTextHtml(blk.html || "<p></p>")
+                : (blk.html || "<p></p>");
+              editable.innerHTML = safeHtml || "<p></p>";
               if (blk.type === "callout") {
                 const titleInp = existingCard.querySelector(".cms-input");
                 if (titleInp && titleInp !== document.activeElement) titleInp.value = blk.title || "";
@@ -516,10 +519,13 @@
         state.activeArticleId = "";
         const canvas = document.getElementById("lukb-blocks-canvas");
         if (canvas) {
+          const safeMsg = typeof E.escapeHtml === "function"
+            ? E.escapeHtml(msg.message || "Ihr Zugriff auf diesen Artikel wurde entzogen.")
+            : String(msg.message || "Ihr Zugriff auf diesen Artikel wurde entzogen.");
           canvas.innerHTML =
             '<div style="padding:32px;text-align:center;color:#5A687C;">' +
             "<strong>Zugriff entzogen</strong><p style=\"margin-top:8px;\">" +
-            (msg.message || "Ihr Zugriff auf diesen Artikel wurde entzogen.") +
+            safeMsg +
             "</p></div>";
         }
       }

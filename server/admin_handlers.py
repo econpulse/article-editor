@@ -659,7 +659,7 @@ def register_admin_handlers(
                             "Verantwortung übernehmen / zuweisen",
                             type="button",
                             class_="btn-lukb btn-lukb-ghost btn-lukb-sm",
-                            onclick=f"Shiny.setInputValue('lukb_admin_select_article_for_assign', '{a['id']}', {{priority:'event'}});",
+                            onclick=f"Shiny.setInputValue('lukb_admin_select_article_for_assign', {json.dumps(a['id'])}, {{priority:'event'}});",
                         ),
                         style="padding:6px 8px;text-align:right;",
                     ),

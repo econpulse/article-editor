@@ -576,6 +576,7 @@ def validate_article_media_for_channel(
     """
     is_external = (target_channel or "").strip().lower() in ("external", "external_portal", "public")
     aids: list[str] = []
+    media_ids: set[str] = set()
     for blk in doc.blocks:
         btype = blk.get("type")
         if btype == "figure" and blk.get("asset_id"):
@@ -584,32 +585,53 @@ def validate_article_media_for_channel(
             media = blk.get("media")
             if isinstance(media, dict) and media.get("asset_id"):
                 aids.append(str(media["asset_id"]).strip())
+        for ref_key in ("shared_media_id", "source_media_id"):
+            ref_mid = str(blk.get(ref_key) or "").strip()
+            if ref_mid:
+                media_ids.add(ref_mid)
 
-    if not aids:
+    if not aids and not media_ids:
         return {"valid": True, "errors": []}
 
     errors: list[str] = []
     with get_db_session() as session:
-        ver_rows = session.scalars(
-            select(MediaVersionModel).where(MediaVersionModel.asset_id.in_(aids))
-        ).all()
-        if not ver_rows:
+        ver_rows = (
+            session.scalars(select(MediaVersionModel).where(MediaVersionModel.asset_id.in_(aids))).all()
+            if aids
+            else []
+        )
+        mids = {v.media_id for v in ver_rows} | media_ids
+        if not mids:
             return {"valid": True, "errors": []}
 
-        mids = {v.media_id for v in ver_rows}
         entries = {
             e.id: e
             for e in session.scalars(select(MediaEntryModel).where(MediaEntryModel.id.in_(mids))).all()
         }
+        seen_entry_ids: set[str] = set()
         for v in ver_rows:
             entry = entries.get(v.media_id)
             if not entry:
                 continue
+            seen_entry_ids.add(entry.id)
             if entry.approval_status == "revoked":
                 errors.append(f"Asset «{entry.title}» (v{v.version}) wurde widerrufen und darf nicht publiziert werden.")
             elif is_external and (entry.approval_status != "approved" or entry.usage_channel != "external"):
                 errors.append(
                     f"Asset «{entry.title}» (v{v.version}) ist nur für '{entry.usage_channel}' freigegeben "
+                    f"(Status: {entry.approval_status}) und darf nicht in eine externe Publikation eingehen."
+                )
+        for mid in media_ids:
+            if mid in seen_entry_ids:
+                continue
+            entry = entries.get(mid)
+            if not entry:
+                continue
+            if entry.approval_status == "revoked":
+                errors.append(f"Mediathek-Block «{entry.title}» wurde widerrufen und darf nicht publiziert werden.")
+            elif is_external and (entry.approval_status != "approved" or entry.usage_channel != "external"):
+                errors.append(
+                    f"Mediathek-Block «{entry.title}» ist nur für '{entry.usage_channel}' freigegeben "
                     f"(Status: {entry.approval_status}) und darf nicht in eine externe Publikation eingehen."
                 )
 
@@ -751,11 +773,22 @@ def sync_block_to_media_library(
     uid = normalize_user_id(user_id) or str(user_id or "system")
     now = _utc_now()
 
+    def _can_modify_entry(entry: MediaEntryModel | None) -> bool:
+        if entry is None:
+            return False
+        if entry.origin_article_id and article_id and entry.origin_article_id != article_id:
+            return False
+        if is_global_admin(uid):
+            return True
+        if entry.origin_article_id:
+            return check_article_permission(entry.origin_article_id, uid, "edit")
+        return normalize_user_id(entry.created_by) == uid
+
     if share_mode not in VALID_CHANNELS:
         if existing_mid:
             with get_db_session() as session:
                 entry = session.get(MediaEntryModel, existing_mid)
-                if entry and entry.approval_status == "approved":
+                if _can_modify_entry(entry) and entry.approval_status == "approved":
                     entry.approval_status = "private"
                     entry.updated_at = now
         return {"shared": False, "media_id": existing_mid}
@@ -770,6 +803,8 @@ def sync_block_to_media_library(
     with get_db_session() as session:
         thumb = _resolve_block_thumbnail(session, block)
         entry = session.get(MediaEntryModel, existing_mid) if existing_mid else None
+        if entry is not None and not _can_modify_entry(entry):
+            entry = None
 
         if entry is not None:
             entry.title = title

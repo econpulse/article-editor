@@ -66,7 +66,7 @@ _SVG_PNG_CACHE_MAX_SIZE = 128
 
 _jinja_env = jinja2.Environment(
     loader=jinja2.FileSystemLoader(str(TEMPLATES_DIR)),
-    autoescape=jinja2.select_autoescape(["html", "xml"]),
+    autoescape=jinja2.select_autoescape(["html", "xml", "j2"]),
 )
 
 
@@ -897,13 +897,30 @@ _ANCHOR_TAG_RE = re.compile(r"<a\b([^>]*)>", re.IGNORECASE)
 _INLINE_FOOTNOTE_RE = re.compile(r"<footnote\b[^>]*>(.*?)</footnote\s*>", re.IGNORECASE | re.DOTALL)
 
 
+_HREF_ATTR_RE = re.compile(r"""\bhref\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))""", re.IGNORECASE)
+
+
+def _is_safe_web_url(url: str) -> bool:
+    u = (url or "").strip().lower()
+    if not u:
+        return False
+    if u.startswith(("#", "/")):
+        return True
+    return u.startswith(("http://", "https://", "mailto:"))
+
+
 def _normalize_inline_links_html(html_str: str) -> str:
-    """Stellt sicher, dass alle <a>-Links in Textabsätzen target='_blank' und rel='noopener noreferrer' tragen."""
+    """Stellt sicher, dass alle <a>-Links sichere URL-Schemas sowie target='_blank' und rel='noopener noreferrer' tragen."""
     if not html_str or "<a" not in html_str.lower():
         return html_str
 
     def _repl(match: re.Match[str]) -> str:
         attrs = match.group(1) or ""
+        m_href = _HREF_ATTR_RE.search(attrs)
+        if m_href:
+            href_val = html.unescape(m_href.group(1) or m_href.group(2) or m_href.group(3) or "").strip()
+            if not _is_safe_web_url(href_val):
+                attrs = _HREF_ATTR_RE.sub('href="#"', attrs, count=1)
         if not re.search(r"\btarget\s*=", attrs, re.IGNORECASE):
             attrs += ' target="_blank"'
         else:

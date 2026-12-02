@@ -7,19 +7,95 @@ escaped, sodass Benutzereingaben niemals zu Typst-Kompilierungsfehlern führen.
 from __future__ import annotations
 
 import functools
+import html
 import re
 from html.parser import HTMLParser
 
 
 _DANGEROUS_BLOCKS_RE = re.compile(
-    r"<(script|style|iframe|object|embed|meta|link)\b[^>]*>.*?</\1\s*>",
+    r"<(script|style|iframe|object|embed|meta|link|svg|math|noscript)\b[^>]*>.*?</\1\s*>",
     re.IGNORECASE | re.DOTALL,
 )
 _DANGEROUS_SELF_RE = re.compile(
-    r"<(script|style|iframe|object|embed|meta|link)\b[^>]*/?>",
+    r"<(script|style|iframe|object|embed|meta|link|svg|math|noscript)\b[^>]*/?>",
     re.IGNORECASE,
 )
 _HTML_COMMENTS_RE = re.compile(r"<!--.*?-->", re.DOTALL)
+
+_ALLOWED_RICHTEXT_TAGS = frozenset(
+    {"p", "br", "strong", "b", "em", "i", "u", "sub", "sup", "ul", "ol", "li", "a", "span", "footnote"}
+)
+_VOID_RICHTEXT_TAGS = frozenset({"br"})
+_ALLOWED_ATTRS_BY_TAG: dict[str, frozenset[str]] = {
+    "a": frozenset({"href", "target", "rel", "title"}),
+    "span": frozenset({"class", "data-tooltip", "title"}),
+    "sup": frozenset({"class", "id"}),
+}
+
+
+def _is_safe_richtext_href(url: str) -> bool:
+    u = (url or "").strip().lower()
+    if not u:
+        return False
+    return u.startswith(("http://", "https://", "mailto:", "#", "/"))
+
+
+class _RichTextAllowlistSanitizer(HTMLParser):
+    """Filtert HTML strikt auf eine sichere Tag- und Attribut-Allowlist (verhindert XSS-Attribute & fremde Tags)."""
+
+    def __init__(self) -> None:
+        super().__init__(convert_charrefs=False)
+        self.parts: list[str] = []
+
+    def _serialize_attrs(self, tag: str, attrs: list[tuple[str, str | None]]) -> str:
+        allowed_attrs = _ALLOWED_ATTRS_BY_TAG.get(tag)
+        if not allowed_attrs:
+            return ""
+        out_attrs: list[str] = []
+        for k, v in attrs:
+            key = (k or "").strip().lower()
+            if key not in allowed_attrs or key.startswith("on"):
+                continue
+            val = v or ""
+            if key == "href":
+                decoded = html.unescape(val).strip()
+                if not _is_safe_richtext_href(decoded):
+                    continue
+                val = decoded
+            out_attrs.append(f'{key}="{html.escape(val, quote=True)}"')
+        return (" " + " ".join(out_attrs)) if out_attrs else ""
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        t = tag.lower()
+        if t not in _ALLOWED_RICHTEXT_TAGS:
+            return
+        attr_str = self._serialize_attrs(t, attrs)
+        self.parts.append(f"<{t}{attr_str}>")
+
+    def handle_startendtag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        t = tag.lower()
+        if t not in _ALLOWED_RICHTEXT_TAGS:
+            return
+        attr_str = self._serialize_attrs(t, attrs)
+        if t in _VOID_RICHTEXT_TAGS:
+            self.parts.append(f"<{t}{attr_str}>")
+        else:
+            self.parts.append(f"<{t}{attr_str}></{t}>")
+
+    def handle_endtag(self, tag: str) -> None:
+        t = tag.lower()
+        if t in _ALLOWED_RICHTEXT_TAGS and t not in _VOID_RICHTEXT_TAGS:
+            self.parts.append(f"</{t}>")
+
+    def handle_data(self, data: str) -> None:
+        if data:
+            self.parts.append(html.escape(data, quote=False))
+
+    def handle_entityref(self, name: str) -> None:
+        self.parts.append(f"&{name};")
+
+    def handle_charref(self, name: str) -> None:
+        self.parts.append(f"&#{name};")
 
 _EMPTY_P_OR_BR = r"(?:<p\b[^>]*>(?:\s|&nbsp;|<br\s*/?>)*</p>|<br\s*/?>|\s|&nbsp;)"
 _LEADING_EMPTY_RE = re.compile(rf"^(?:{_EMPTY_P_OR_BR})+", re.IGNORECASE)
@@ -55,6 +131,15 @@ def sanitize_richtext_html(html_str: str) -> str:
     # Entferne führende und nachgestellte <br>-Tags innerhalb von Absätzen
     cleaned = _P_LEADING_BR.sub(r"\1", cleaned)
     cleaned = _P_TRAILING_BR.sub(r"\1", cleaned)
+
+    # Strikte Allowlist-Bereinigung (entfernt Event-Handler, javascript:-Links und unerlaubte Tags)
+    sanitizer = _RichTextAllowlistSanitizer()
+    try:
+        sanitizer.feed(cleaned)
+        sanitizer.close()
+        cleaned = "".join(sanitizer.parts)
+    except Exception:
+        cleaned = html.escape(re.sub(r"<[^>]+>", " ", cleaned))
 
     # Entferne führende und nachgestellte leere Absätze und standalone <br>-Tags
     prev = None

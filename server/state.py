@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import asyncio
 import functools
+import html
 import logging
 from typing import Any, Callable
 from shiny import Inputs, Session, reactive, ui
@@ -249,7 +250,7 @@ class SessionState:
                     web_html = await asyncio.to_thread(render_web_html, doc)
                 except Exception as exc:
                     logger.exception("Web HTML Preview-Fehler")
-                    web_html = f"<pre>Fehler beim HTML-Rendering: {exc}</pre>"
+                    web_html = f"<pre>Fehler beim HTML-Rendering: {html.escape(str(exc))}</pre>"
 
         # Überholte Ergebnisse verwerfen, falls Benutzer inzwischen Artikel gewechselt hat
         active_aid = self._active_article_id_plain

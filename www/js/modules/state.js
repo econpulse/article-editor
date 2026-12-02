@@ -7,14 +7,89 @@
   function renderBlocksCanvas() { return E.renderBlocksCanvas.apply(this, arguments); }
   function updateFloatingSelectionBar() { return E.updateFloatingSelectionBar.apply(this, arguments); }
 
+  const _ALLOWED_RT_TAGS = new Set([
+    "P", "BR", "STRONG", "B", "EM", "I", "U", "SUB", "SUP", "UL", "OL", "LI", "A", "SPAN", "FOOTNOTE"
+  ]);
+  const _DROP_CONTENT_TAGS = new Set([
+    "SCRIPT", "STYLE", "IFRAME", "OBJECT", "EMBED", "META", "LINK", "SVG", "MATH", "NOSCRIPT"
+  ]);
+  const _ALLOWED_RT_ATTRS = {
+    A: new Set(["href", "target", "rel", "title"]),
+    SPAN: new Set(["class", "data-tooltip", "title"]),
+    SUP: new Set(["class", "id"]),
+  };
+
+  function _isSafeHref(url) {
+    const u = String(url || "").trim().toLowerCase();
+    if (!u) return false;
+    return u.startsWith("http://") || u.startsWith("https://") || u.startsWith("mailto:") || u.startsWith("#") || u.startsWith("/");
+  }
+
+  function _cleanDomNode(node, doc) {
+    if (node.nodeType === 3) {
+      return doc.createTextNode(node.nodeValue || "");
+    }
+    if (node.nodeType !== 1) {
+      return null;
+    }
+    const tag = node.tagName.toUpperCase();
+    if (_DROP_CONTENT_TAGS.has(tag)) {
+      return null;
+    }
+    if (tag === "DIV") {
+      const p = doc.createElement("p");
+      Array.from(node.childNodes).forEach(function (ch) {
+        const cleanCh = _cleanDomNode(ch, doc);
+        if (cleanCh) p.appendChild(cleanCh);
+      });
+      return p;
+    }
+    if (!_ALLOWED_RT_TAGS.has(tag)) {
+      const frag = doc.createDocumentFragment();
+      Array.from(node.childNodes).forEach(function (ch) {
+        const cleanCh = _cleanDomNode(ch, doc);
+        if (cleanCh) frag.appendChild(cleanCh);
+      });
+      return frag;
+    }
+    const el = doc.createElement(tag.toLowerCase());
+    const allowedAttrs = _ALLOWED_RT_ATTRS[tag];
+    if (allowedAttrs) {
+      Array.from(node.attributes).forEach(function (attr) {
+        const name = attr.name.toLowerCase();
+        if (!allowedAttrs.has(name) || name.startsWith("on")) return;
+        if (name === "href" && !_isSafeHref(attr.value)) return;
+        el.setAttribute(name, attr.value);
+      });
+    }
+    Array.from(node.childNodes).forEach(function (ch) {
+      const cleanCh = _cleanDomNode(ch, doc);
+      if (cleanCh) el.appendChild(cleanCh);
+    });
+    return el;
+  }
+
   function sanitizeRichTextHtml(htmlStr) {
     if (!htmlStr) return "";
     let s = String(htmlStr);
     s = s.replace(/<!--[\s\S]*?-->/g, "");
-    s = s.replace(/<(script|style|iframe|object|embed|meta|link)\b[^>]*>[\s\S]*?<\/\1\s*>/gi, "");
-    s = s.replace(/<(script|style|iframe|object|embed|meta|link)\b[^>]*\/?>/gi, "");
+    s = s.replace(/<(script|style|iframe|object|embed|meta|link|svg|math|noscript)\b[^>]*>[\s\S]*?<\/\1\s*>/gi, "");
+    s = s.replace(/<(script|style|iframe|object|embed|meta|link|svg|math|noscript)\b[^>]*\/?>/gi, "");
     s = s.replace(/<div\b[^>]*>/gi, "<p>").replace(/<\/div\s*>/gi, "</p>");
     s = s.replace(/<p>\s*<p>/gi, "<p>").replace(/<\/p>\s*<\/p>/gi, "</p>");
+    if (typeof DOMParser !== "undefined") {
+      try {
+        const parsed = new DOMParser().parseFromString("<body>" + s + "</body>", "text/html");
+        const container = parsed.createElement("div");
+        Array.from(parsed.body.childNodes).forEach(function (ch) {
+          const cleanCh = _cleanDomNode(ch, parsed);
+          if (cleanCh) container.appendChild(cleanCh);
+        });
+        s = container.innerHTML;
+      } catch (e) {
+        // Fallback auf bereits bereinigten String
+      }
+    }
     return s.trim();
   }
 

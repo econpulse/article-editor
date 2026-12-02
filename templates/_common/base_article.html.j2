@@ -1455,7 +1455,8 @@
               {% set item_url = (item.url or '')|trim %}
               {% set p_date = item.formatted_date or item.date %}
               {% set p_title = (item.clean_title or item.title or '')|trim %}
-              {% if item_url %}
+              {% set is_safe_url = item_url and (item_url.startswith('http://') or item_url.startswith('https://') or item_url.startswith('mailto:') or item_url.startswith('/')) %}
+              {% if is_safe_url %}
                 <a href="{{ item_url }}" target="_blank" rel="noopener noreferrer" class="pub-item-link" title="{{ p_title }}">
                   <span class="pub-title-quote">"{{ p_title }}"</span>{% if p_date %} vom <span class="pub-date-text">{{ p_date }}</span>{% endif %}
                 </a>

@@ -265,8 +265,15 @@ def register_media_handlers(
     @reactive.event(input.lukb_media_insert)
     @guard_async_effect(logger, "Mediathek-Einfügen", state)
     async def _on_media_insert() -> None:
+        if not state.is_authenticated:
+            state.notify("Nicht authentifiziert: Einfügen abgelehnt.", type="warning", duration=4)
+            return
         payload = input.lukb_media_insert()
         if not isinstance(payload, dict):
+            return
+        target_aid = state.current_article_id.get()
+        if target_aid and not await asyncio.to_thread(state.can_access_article, target_aid, "edit"):
+            state.notify("Keine Bearbeitungsberechtigung für diesen Artikel.", type="warning", duration=4)
             return
         aid = str(payload.get("asset_id", "")).strip()
         if not aid:
@@ -275,7 +282,7 @@ def register_media_handlers(
             clone_shared_block_for_insert,
             aid,
             user_id=state.current_user_id,
-            target_article_id=state.current_article_id.get(),
+            target_article_id=target_aid,
         )
         if not res:
             state.notify("Asset konnte nicht geladen werden.", type="warning", duration=4)
@@ -305,13 +312,13 @@ def register_media_handlers(
     @guard_async_effect(logger, "Mediathek-Sync", state)
     async def _on_sync_block_share() -> None:
         payload = input.lukb_sync_block_share()
-        if not isinstance(payload, dict) or not state.current_user_id:
+        if not isinstance(payload, dict) or not state.is_authenticated:
             return
         block = payload.get("block")
         if not isinstance(block, dict):
             return
         article_id = str(payload.get("article_id") or state.current_article_id.get() or "").strip() or None
-        if article_id and not await asyncio.to_thread(state.can_access_article, article_id, "edit"):
+        if not article_id or not await asyncio.to_thread(state.can_access_article, article_id, "edit"):
             return
         res = await asyncio.to_thread(
             sync_block_to_media_library,
