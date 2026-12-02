@@ -12,7 +12,6 @@
   function deepClone() { return E.deepClone.apply(this, arguments); }
   function markDirty() { return E.markDirty.apply(this, arguments); }
   function flushAutosave() { return E.flushAutosave ? E.flushAutosave.apply(this, arguments) : undefined; }
-  function escapeHtml(s) { return E.escapeHtml ? E.escapeHtml(s) : String(s || ""); }
   const state = E.state;
 
   const CUSTOM_CHART_PALETTES = E.CHART_PALETTES;

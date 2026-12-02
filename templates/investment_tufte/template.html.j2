@@ -204,11 +204,7 @@
         {% endif %}
       </div>
     {% else %}
-      {% if blk.type == "grid_group" %}
-        {{ render_single_block(blk, in_box=false) }}
-      {% else %}
-        {{ render_single_block(blk, in_box=false) }}
-      {% endif %}
+      {{ render_single_block(blk, in_box=false) }}
     {% endif %}
   {% endfor %}
 {% endblock %}

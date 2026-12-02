@@ -18,18 +18,15 @@ import io
 import json
 import logging
 import math
-import re
 from datetime import date
 from typing import Any
 
 from services.chart_common import (
     FONT_BODY,
     FONT_HEADING,
-    LUKB_CHART_PALETTE,
     ThreadSafeSvgCache,
     _build_embedded_font_face_defs,
     _compute_nice_ticks,
-    _compute_pretty_x_axis_ticks,
     _estimate_label_width_px,
     _format_ch_number,
     _render_empty_state_svg,
@@ -38,7 +35,6 @@ from services.chart_common import (
     extract_series_chart_types,
     format_axis_ticks,
     normalize_y_axis_config,
-    open_svg_document,
     parse_flexible_date,
     parse_number,
     render_timeseries_svg,

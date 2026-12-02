@@ -28,26 +28,13 @@ logger = logging.getLogger("lukb_cms.chart_generator")
 
 from database.repository import query_timeseries_data
 from services.chart_common import (
-    CHART_PALETTES,
     FONT_BODY,
     FONT_HEADING,
-    FONT_WEIGHT_BODY,
-    FONT_WEIGHT_HEADING,
-    LUKB_CHART_PALETTE,
-    VALID_CHART_TYPES,
     ThreadSafeSvgCache,
     _build_embedded_font_face_defs,
-    _build_svg_font_stack,
-    _compute_nice_ticks,
-    _compute_pretty_x_axis_ticks,
     _estimate_label_width_px,
     _format_ch_number,
-    _format_date_tick,
-    _infer_corporate_font_faces,
-    _nice_step,
-    _quote_svg_font,
     _render_empty_state_svg,
-    compute_plot_height_px,
     extract_series_chart_types as _extract_series_chart_types,
     format_axis_ticks,
     normalize_y_axis_config,
@@ -94,33 +81,33 @@ def clear_db_chart_cache() -> None:
     _DB_CHART_SVG_CACHE.clear()
 
 
+def _normalize_db_series_item(item: Any) -> dict[str, Any]:
+    if isinstance(item, dict):
+        t_str = str(item.get("ticker") or "").strip()
+        lbl = str(item.get("label") or "").strip()
+        y_ax = "right" if str(item.get("y_axis") or "left").strip().lower() == "right" else "left"
+        l_style = "dashed" if str(item.get("line_style") or "solid").strip().lower() == "dashed" else "solid"
+    else:
+        t_str = str(getattr(item, "ticker", "") or "").strip()
+        lbl = str(getattr(item, "label", "") or "").strip()
+        y_ax = "right" if str(getattr(item, "y_axis", "left") or "left").strip().lower() == "right" else "left"
+        l_style = "dashed" if str(getattr(item, "line_style", "solid") or "solid").strip().lower() == "dashed" else "solid"
+    return {
+        "ticker": t_str,
+        "label": lbl,
+        "chart_types": _extract_series_chart_types(item),
+        "line_style": l_style,
+        "y_axis": y_ax,
+    }
+
+
 def _compute_db_chart_cache_key(
     block_data: dict[str, Any],
     embed_fonts: bool,
     max_date: str | date | None,
 ) -> str:
     raw_series = block_data.get("series") or []
-    normalized_series = []
-    for item in list(raw_series)[:5]:
-        if isinstance(item, dict):
-            t_str = str(item.get("ticker") or "").strip()
-            lbl = str(item.get("label") or "").strip()
-            y_ax = "right" if str(item.get("y_axis") or "left").strip().lower() == "right" else "left"
-            l_style = "dashed" if str(item.get("line_style") or "solid").strip().lower() == "dashed" else "solid"
-        else:
-            t_str = str(getattr(item, "ticker", "") or "").strip()
-            lbl = str(getattr(item, "label", "") or "").strip()
-            y_ax = "right" if str(getattr(item, "y_axis", "left") or "left").strip().lower() == "right" else "left"
-            l_style = "dashed" if str(getattr(item, "line_style", "solid") or "solid").strip().lower() == "dashed" else "solid"
-        normalized_series.append(
-            {
-                "ticker": t_str,
-                "label": lbl,
-                "chart_types": _extract_series_chart_types(item),
-                "line_style": l_style,
-                "y_axis": y_ax,
-            }
-        )
+    normalized_series = [_normalize_db_series_item(item) for item in list(raw_series)[:5]]
 
     leg_cols = resolve_legend_columns(block_data, default_columns=0)
     key_payload = {
@@ -170,26 +157,17 @@ def generate_db_chart_svg(
 
     configured_items: list[dict[str, Any]] = []
     for raw_idx, item in enumerate(list(raw_series)[:5]):
-        if isinstance(item, dict):
-            t_str = str(item.get("ticker") or "").strip()
-            lbl = str(item.get("label") or "").strip()
-            y_ax = "right" if str(item.get("y_axis") or "left").strip().lower() == "right" else "left"
-            l_style = "dashed" if str(item.get("line_style") or "solid").strip().lower() == "dashed" else "solid"
-        else:
-            t_str = str(getattr(item, "ticker", "") or "").strip()
-            lbl = str(getattr(item, "label", "") or "").strip()
-            y_ax = "right" if str(getattr(item, "y_axis", "left") or "left").strip().lower() == "right" else "left"
-            l_style = "dashed" if str(getattr(item, "line_style", "solid") or "solid").strip().lower() == "dashed" else "solid"
-        if t_str:
-            ctypes = _extract_series_chart_types(item)
+        norm = _normalize_db_series_item(item)
+        if norm["ticker"]:
+            ctypes = norm["chart_types"]
             configured_items.append(
                 {
-                    "ticker": t_str,
+                    "ticker": norm["ticker"],
                     "chart_types": ctypes,
                     "chart_type": ctypes[0],
-                    "line_style": l_style,
-                    "label": lbl,
-                    "y_axis": y_ax,
+                    "line_style": norm["line_style"],
+                    "label": norm["label"],
+                    "y_axis": norm["y_axis"],
                     "color": active_palette[raw_idx % len(active_palette)],
                 }
             )

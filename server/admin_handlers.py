@@ -25,7 +25,7 @@ from database.permissions import (
     set_user_active_status,
     transfer_article_ownership,
 )
-from server.collab import broadcast_article_list_to_all, broadcast_article_sync, enforce_article_access_revoked
+from server.collab import broadcast_article_list_to_all, enforce_article_access_revoked
 from server.state import SessionState, guard_async_effect, guard_async_ui, safe_notify, safe_session_send
 from services.publication_service import (
     approve_article_revision,
@@ -225,7 +225,6 @@ def register_admin_handlers(
             return
         await enforce_article_access_revoked(aid, target_uid)
         await broadcast_article_list_to_all(exclude_session_id=state.session_id)
-        _bump_perm_refresh()
         _bump_perm_refresh()
         ui.notification_show(f"Zugriff für {target_uid} entzogen.", type="message", duration=3)
 

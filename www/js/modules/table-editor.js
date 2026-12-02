@@ -959,14 +959,6 @@
       }
     }
 
-    function autoResizeCellTextarea() {
-      // contentEditable div wächst automatisch mit dem Inhalt
-    }
-
-    function autoResizeAllGridCells() {
-      // contentEditable div wächst automatisch mit dem Inhalt
-    }
-
     function getSelectionMergeInfo(range) {
       if (!range || !blk.rows.length || !blk.columns.length) {
         return { canMerge: false, canUnmerge: false };
@@ -1820,7 +1812,6 @@
         applySelectionStyles();
       }
       updateSelectionUI();
-      requestAnimationFrame(autoResizeAllGridCells);
     };
 
     gridScroll.addEventListener("copy", function (e) {

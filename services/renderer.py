@@ -35,7 +35,7 @@ from docx.oxml import parse_xml
 from docx.oxml.ns import nsdecls
 from docx.shared import Inches, Pt, RGBColor
 
-from config import DATA_DIR, FONTS_DIR, TEMPLATES_DIR, TYPST_CACHE_DIR, WWW_DIR
+from config import FONTS_DIR, TEMPLATES_DIR, TYPST_CACHE_DIR, WWW_DIR
 from database.repository import get_assets_by_ids
 from schemas.article import ArticleDocument
 from services.chart_generator import generate_db_chart_svg, publication_timeseries_snapshot
@@ -553,6 +553,55 @@ def _prepare_table_typst_rows(tbl_blk: dict[str, Any]) -> list[dict[str, str]]:
     return typst_rows
 
 
+def _materialize_figure_asset(
+    work_dir: Path,
+    asset_id: str,
+    asset_cache: dict[str, dict[str, Any]],
+) -> str:
+    """Materialisiert ein Datenbank-Asset in `work_dir` und gibt den relativen Dateinamen zurück."""
+    if not asset_id:
+        return ""
+    asset_record = asset_cache.get(asset_id)
+    if not asset_record or not asset_record.get("data"):
+        return ""
+    ext = _extension_for_mime(
+        asset_record.get("mime_type", ""),
+        asset_record.get("filename", ""),
+    )
+    asset_filename = _sanitize_asset_filename(asset_id, ext)
+    asset_file_path = work_dir / asset_filename
+    asset_bytes = asset_record["data"]
+    if not asset_file_path.exists() or asset_file_path.read_bytes() != asset_bytes:
+        _atomic_write_bytes(asset_file_path, asset_bytes)
+    return asset_filename
+
+
+def _resolve_figure_data_uri(
+    asset_id: str,
+    asset_records: dict[str, dict[str, Any]],
+    uri_cache: dict[str, str],
+) -> str:
+    """Erstellt und cached eine Base64-Data-URI für ein Grafik-Asset."""
+    if not asset_id:
+        return ""
+    if asset_id not in uri_cache:
+        asset_record = asset_records.get(asset_id)
+        if asset_record and asset_record.get("data"):
+            b64 = base64.b64encode(asset_record["data"]).decode("ascii")
+            mime = asset_record.get("mime_type", "image/svg+xml")
+            uri_cache[asset_id] = f"data:{mime};base64,{b64}"
+        else:
+            uri_cache[asset_id] = ""
+    return uri_cache[asset_id]
+
+
+def _render_chart_data_uri(blk: dict[str, Any], max_date: str | datetime.date | None) -> str:
+    """Rendert einen DB-/Custom-Chart als Base64-SVG-Data-URI."""
+    svg_markup = render_block_chart_svg(blk, embed_fonts=True, max_date=max_date)
+    b64 = base64.b64encode(svg_markup.encode("utf-8")).decode("ascii")
+    return f"data:image/svg+xml;base64,{b64}"
+
+
 def _prepare_typst_payload(
     doc: ArticleDocument,
     work_dir: Path,
@@ -593,22 +642,7 @@ def _prepare_typst_payload(
             bcopy["typst_markup"] = html_to_typst(blk.get("html", ""))
 
         elif btype == "figure":
-            asset_id = blk.get("asset_id", "")
-            resolved_rel_path = ""
-            if asset_id:
-                asset_record = asset_cache.get(asset_id)
-                if asset_record and asset_record.get("data"):
-                    ext = _extension_for_mime(
-                        asset_record.get("mime_type", ""),
-                        asset_record.get("filename", ""),
-                    )
-                    asset_filename = _sanitize_asset_filename(asset_id, ext)
-                    asset_file_path = work_dir / asset_filename
-                    asset_bytes = asset_record["data"]
-                    if not asset_file_path.exists() or asset_file_path.read_bytes() != asset_bytes:
-                        _atomic_write_bytes(asset_file_path, asset_bytes)
-                    resolved_rel_path = asset_filename
-            bcopy["resolved_image"] = resolved_rel_path
+            bcopy["resolved_image"] = _materialize_figure_asset(work_dir, blk.get("asset_id", ""), asset_cache)
 
         elif btype in ("db_chart", "custom_chart"):
             svg_markup = render_block_chart_svg(
@@ -633,22 +667,9 @@ def _prepare_typst_payload(
             mtype = blk.get("media_type") or media_copy.get("type") or "figure"
             media_copy["type"] = mtype
             if mtype == "figure":
-                asset_id = media_copy.get("asset_id", "")
-                resolved_rel_path = ""
-                if asset_id:
-                    asset_record = asset_cache.get(asset_id)
-                    if asset_record and asset_record.get("data"):
-                        ext = _extension_for_mime(
-                            asset_record.get("mime_type", ""),
-                            asset_record.get("filename", ""),
-                        )
-                        asset_filename = _sanitize_asset_filename(asset_id, ext)
-                        asset_file_path = work_dir / asset_filename
-                        asset_bytes = asset_record["data"]
-                        if not asset_file_path.exists() or asset_file_path.read_bytes() != asset_bytes:
-                            _atomic_write_bytes(asset_file_path, asset_bytes)
-                        resolved_rel_path = asset_filename
-                media_copy["resolved_image"] = resolved_rel_path
+                media_copy["resolved_image"] = _materialize_figure_asset(
+                    work_dir, media_copy.get("asset_id", ""), asset_cache
+                )
             elif mtype in ("db_chart", "custom_chart"):
                 svg_markup = render_block_chart_svg(
                     media_copy,
@@ -1021,27 +1042,9 @@ def render_web_html(doc: ArticleDocument) -> str:
                         if isinstance(v, str) and v:
                             row[k] = bind_number_units(v)
         elif blk.get("type") == "figure":
-            asset_id = blk.get("asset_id", "")
-            data_uri = ""
-            if asset_id:
-                if asset_id not in asset_uri_cache:
-                    asset_record = asset_records.get(asset_id)
-                    if asset_record and asset_record.get("data"):
-                        b64 = base64.b64encode(asset_record["data"]).decode("ascii")
-                        mime = asset_record.get("mime_type", "image/svg+xml")
-                        asset_uri_cache[asset_id] = f"data:{mime};base64,{b64}"
-                    else:
-                        asset_uri_cache[asset_id] = ""
-                data_uri = asset_uri_cache[asset_id]
-            blk["data_uri"] = data_uri
+            blk["data_uri"] = _resolve_figure_data_uri(blk.get("asset_id", ""), asset_records, asset_uri_cache)
         elif blk.get("type") in ("db_chart", "custom_chart"):
-            svg_markup = render_block_chart_svg(
-                blk,
-                embed_fonts=True,
-                max_date=doc.metadata.publication_date,
-            )
-            b64 = base64.b64encode(svg_markup.encode("utf-8")).decode("ascii")
-            blk["data_uri"] = f"data:image/svg+xml;base64,{b64}"
+            blk["data_uri"] = _render_chart_data_uri(blk, doc.metadata.publication_date)
         elif blk.get("type") == "media_text":
             blk["html"] = bind_number_units_html(_normalize_inline_links_html(blk.get("html", "")))
             if blk.get("aside_html"):
@@ -1056,27 +1059,9 @@ def render_web_html(doc: ArticleDocument) -> str:
                             if isinstance(v, str) and v:
                                 row[k] = bind_number_units(v)
             if mtype == "figure":
-                asset_id = media.get("asset_id", "")
-                data_uri = ""
-                if asset_id:
-                    if asset_id not in asset_uri_cache:
-                        asset_record = asset_records.get(asset_id)
-                        if asset_record and asset_record.get("data"):
-                            b64 = base64.b64encode(asset_record["data"]).decode("ascii")
-                            mime = asset_record.get("mime_type", "image/svg+xml")
-                            asset_uri_cache[asset_id] = f"data:{mime};base64,{b64}"
-                        else:
-                            asset_uri_cache[asset_id] = ""
-                    data_uri = asset_uri_cache[asset_id]
-                media["data_uri"] = data_uri
+                media["data_uri"] = _resolve_figure_data_uri(media.get("asset_id", ""), asset_records, asset_uri_cache)
             elif mtype in ("db_chart", "custom_chart"):
-                svg_markup = render_block_chart_svg(
-                    media,
-                    embed_fonts=True,
-                    max_date=doc.metadata.publication_date,
-                )
-                b64 = base64.b64encode(svg_markup.encode("utf-8")).decode("ascii")
-                media["data_uri"] = f"data:image/svg+xml;base64,{b64}"
+                media["data_uri"] = _render_chart_data_uri(media, doc.metadata.publication_date)
             blk["media"] = media
         elif blk.get("type") == "kpi_cards":
             web_cards: list[dict[str, Any]] = []

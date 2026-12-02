@@ -15,7 +15,6 @@ from shiny import Inputs, Session, reactive, ui
 from config import LOCAL_DEV_USER, is_connect_environment, is_technical_session_user, normalize_user_id
 from database.permissions import check_article_permission
 from database.repository import (
-    create_new_article,
     get_article,
     get_first_article_id,
     get_published_sync_status,

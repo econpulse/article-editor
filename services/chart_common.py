@@ -135,15 +135,8 @@ def resolve_legend_columns(
     default_columns: int = 2,
 ) -> int:
     """Ermittelt die Spaltenanzahl für die Legende (1..6) oder liefert `default_columns`."""
-    user_val = block_data.get("legend_columns")
-    if user_val is not None and user_val not in ("", "auto", 0):
-        try:
-            val = int(user_val)
-            if 1 <= val <= 6:
-                return val
-        except (ValueError, TypeError):
-            pass
-    return default_columns
+    explicit = resolve_explicit_legend_columns(block_data)
+    return explicit if explicit is not None else default_columns
 
 
 def resolve_explicit_legend_columns(block_data: dict[str, Any]) -> int | None:

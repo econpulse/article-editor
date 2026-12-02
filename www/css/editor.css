@@ -28,7 +28,7 @@
   background: #F8FAFC;
 }
 
-.cms-block-card.block-peer-locked .block-card-body {
+.cms-block-card.block-peer-locked .block-body {
   opacity: 0.78;
 }
 
@@ -2645,7 +2645,7 @@ table.cms-grid-editor td.is-cell-selected.sel-right {
   position: fixed;
   inset: 0;
   background: rgba(0, 24, 51, 0.62);
-  z-index: 2500;
+  z-index: 105000;
   display: flex;
   align-items: center;
   justify-content: center;

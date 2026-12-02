@@ -86,10 +86,10 @@ def collect_article_assets_map(
     asset_records = get_assets_by_ids(needed_figure_aids, article_id=doc.id) if needed_figure_aids else {}
 
     assets_map: dict[str, str] = {}
-    for blk in doc.blocks:
-        btype = blk.get("type")
+
+    def _add_asset_for_item(target_blk: dict[str, Any], btype: str, fallback_chart_id: str) -> None:
         if btype == "figure":
-            aid = blk.get("asset_id", "")
+            aid = target_blk.get("asset_id", "")
             if aid and (known_set is None or aid not in known_set) and aid not in assets_map:
                 rec = asset_records.get(aid)
                 if rec and rec.get("data"):
@@ -97,37 +97,25 @@ def collect_article_assets_map(
                     mime = rec.get("mime_type", "image/svg+xml")
                     assets_map[aid] = f"data:{mime};base64,{b64}"
         elif btype in ("db_chart", "custom_chart"):
-            bid = blk.get("id", "")
-            if bid and (known_set is None or bid not in known_set):
+            cid = target_blk.get("id") or fallback_chart_id
+            if cid and (known_set is None or cid not in known_set):
                 svg_markup = render_block_chart_svg(
-                    blk,
+                    target_blk,
                     embed_fonts=True,
                     max_date=doc.metadata.publication_date,
                 )
                 b64 = base64.b64encode(svg_markup.encode("utf-8")).decode("ascii")
-                assets_map[bid] = f"data:image/svg+xml;base64,{b64}"
+                assets_map[cid] = f"data:image/svg+xml;base64,{b64}"
+
+    for blk in doc.blocks:
+        btype = blk.get("type")
+        if btype in ("figure", "db_chart", "custom_chart"):
+            _add_asset_for_item(blk, btype, blk.get("id", ""))
         elif btype == "media_text":
             media = blk.get("media")
             if isinstance(media, dict):
                 mtype = blk.get("media_type") or media.get("type") or "figure"
-                if mtype == "figure":
-                    aid = media.get("asset_id", "")
-                    if aid and (known_set is None or aid not in known_set) and aid not in assets_map:
-                        rec = asset_records.get(aid)
-                        if rec and rec.get("data"):
-                            b64 = base64.b64encode(rec["data"]).decode("ascii")
-                            mime = rec.get("mime_type", "image/svg+xml")
-                            assets_map[aid] = f"data:{mime};base64,{b64}"
-                elif mtype in ("db_chart", "custom_chart"):
-                    mid = media.get("id") or f"{blk.get('id', '')}_media"
-                    if mid and (known_set is None or mid not in known_set):
-                        svg_markup = render_block_chart_svg(
-                            media,
-                            embed_fonts=True,
-                            max_date=doc.metadata.publication_date,
-                        )
-                        b64 = base64.b64encode(svg_markup.encode("utf-8")).decode("ascii")
-                        assets_map[mid] = f"data:image/svg+xml;base64,{b64}"
+                _add_asset_for_item(media, mtype, f"{blk.get('id', '')}_media")
     return assets_map
 
 

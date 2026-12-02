@@ -45,12 +45,12 @@ from services.portal_publisher import (
     _make_article_slug,
     _render_portal_index,
     _write_bytes_if_changed,
-    _write_connect_manifest,
     _write_manifest,
     _write_text_if_changed,
+    build_portal_meta_entry,
     create_connect_bundle,
 )
-from services.renderer import format_publication_date, render_publication_package
+from services.renderer import render_publication_package
 
 logger = logging.getLogger(__name__)
 
@@ -234,7 +234,6 @@ def build_portal_directory_from_snapshots(
 
     _write_manifest(target_dir, manifest)
     _render_portal_index(target_dir, manifest)
-    _write_connect_manifest(target_dir)
     return manifest
 
 
@@ -525,30 +524,12 @@ def _run_publish_job_internal(job_id: int) -> dict[str, Any]:
         pdf_sha = _sha256_bytes(pdf_bytes)
         c_hash = compute_article_content_hash(rev_doc)
 
-        date_display = (
-            format_publication_date(rev_doc.metadata.publication_date)
-            or rev_doc.metadata.publication_date
-            or "Aktuell"
+        meta_entry = build_portal_meta_entry(
+            rev_doc,
+            slug,
+            has_pdf,
+            published_at_iso=_utc_now().isoformat(),
         )
-        authors_str = " · ".join([a.name for a in rev_doc.metadata.authors])
-        tags_list = [str(t).strip() for t in (rev_doc.metadata.tags or []) if str(t).strip()]
-        meta_entry = {
-            "id": rev_doc.id,
-            "slug": slug,
-            "title": rev_doc.metadata.title,
-            "subtitle": rev_doc.metadata.subtitle,
-            "lead": rev_doc.metadata.lead,
-            "category": rev_doc.metadata.category or "",
-            "template_id": rev_doc.template_id,
-            "publication_date": rev_doc.metadata.publication_date,
-            "date_display": date_display,
-            "authors": [a.model_dump() for a in rev_doc.metadata.authors],
-            "authors_str": authors_str,
-            "tags": tags_list,
-            "tags_str": ", ".join(tags_list),
-            "published_at": _utc_now().isoformat(),
-            "has_pdf": has_pdf,
-        }
 
         with get_db_session() as session:
             job = session.get(PublicationJobModel, job_id)

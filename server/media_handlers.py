@@ -7,13 +7,11 @@ Freigabe-Anstoss, Freigabe-Bestätigung (internal/external) und Widerruf.
 from __future__ import annotations
 
 import asyncio
-import base64
 import json
 import logging
 from shiny import Inputs, Outputs, Session, reactive, ui
 
 from config import can_publish, is_global_admin
-from database.repository import get_asset
 from server.state import SessionState, guard_async_effect
 from services.media_library import (
     approve_media_release,

@@ -27,15 +27,11 @@ import config
 from config import (
     CONNECT_API_KEY,
     CONNECT_PORTAL_GUID,
-    CONNECT_PORTAL_URL,
     CONNECT_SERVER_URL,
-    STATIC_PORTAL_DIR,
 )
-from database.repository import get_article, list_articles
 from services.connect_client import create_content_item, deploy_bundle_to_connect
 from services.portal_publisher import (
     create_connect_bundle,
-    publish_article,
     restore_portal_from_snapshots,
 )
 

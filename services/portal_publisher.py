@@ -71,20 +71,7 @@ def _get_portal_jinja_env() -> Environment:
 
 def _write_text_if_changed(path: Path, text: str, encoding: str = "utf-8") -> bool:
     """Schreibt den Text atomar, wenn die Zieldatei noch nicht existiert oder ihr Inhalt abweicht."""
-    if path.exists():
-        try:
-            if path.read_text(encoding=encoding) == text:
-                return False
-        except Exception:
-            pass
-    tmp_path = path.with_name(f".{path.name}.{uuid.uuid4().hex[:8]}.tmp")
-    try:
-        tmp_path.write_text(text, encoding=encoding)
-        os.replace(tmp_path, path)
-    finally:
-        if tmp_path.exists():
-            tmp_path.unlink(missing_ok=True)
-    return True
+    return _write_bytes_if_changed(path, text.encode(encoding))
 
 
 def _write_bytes_if_changed(path: Path, data: bytes) -> bool:
@@ -266,6 +253,36 @@ def _inject_portal_nav(article_html: str, slug: str, has_pdf: bool) -> str:
     return article_html
 
 
+def build_portal_meta_entry(
+    doc: ArticleDocument,
+    slug: str,
+    has_pdf: bool,
+    *,
+    published_at_iso: str | None = None,
+) -> dict[str, Any]:
+    """Erstellt ein einheitliches Portal-Metadaten-Dictionary für Manifest & Snapshot."""
+    date_display = format_publication_date(doc.metadata.publication_date) or doc.metadata.publication_date or "Aktuell"
+    authors_str = " · ".join([a.name for a in doc.metadata.authors])
+    tags_list = [str(t).strip() for t in (doc.metadata.tags or []) if str(t).strip()]
+    return {
+        "id": doc.id,
+        "slug": slug,
+        "title": doc.metadata.title,
+        "subtitle": doc.metadata.subtitle,
+        "lead": doc.metadata.lead,
+        "category": doc.metadata.category or "",
+        "template_id": doc.template_id,
+        "publication_date": doc.metadata.publication_date,
+        "date_display": date_display,
+        "authors": [a.model_dump() for a in doc.metadata.authors],
+        "authors_str": authors_str,
+        "tags": tags_list,
+        "tags_str": ", ".join(tags_list),
+        "published_at": published_at_iso or datetime.now(timezone.utc).isoformat(),
+        "has_pdf": has_pdf,
+    }
+
+
 def publish_article(
     doc: ArticleDocument,
     output_dir: Path | None = None,
@@ -334,27 +351,7 @@ def _publish_article_locked(
     _write_text_if_changed(article_dir / "index.html", full_html, encoding="utf-8")
 
     # 3. Metadaten für das Portal aufbereiten
-    date_display = format_publication_date(doc.metadata.publication_date) or doc.metadata.publication_date or "Aktuell"
-    authors_str = " · ".join([a.name for a in doc.metadata.authors])
-    tags_list = [str(t).strip() for t in (doc.metadata.tags or []) if str(t).strip()]
-
-    meta_entry = {
-        "id": doc.id,
-        "slug": slug,
-        "title": doc.metadata.title,
-        "subtitle": doc.metadata.subtitle,
-        "lead": doc.metadata.lead,
-        "category": doc.metadata.category or "",
-        "template_id": doc.template_id,
-        "publication_date": doc.metadata.publication_date,
-        "date_display": date_display,
-        "authors": [a.model_dump() for a in doc.metadata.authors],
-        "authors_str": authors_str,
-        "tags": tags_list,
-        "tags_str": ", ".join(tags_list),
-        "published_at": datetime.now(timezone.utc).isoformat(),
-        "has_pdf": has_pdf,
-    }
+    meta_entry = build_portal_meta_entry(doc, slug, has_pdf)
     manifest["articles"][doc.id] = meta_entry
 
     # 3.5. Revisionssicheren Snapshot in MSSQL versioniert abspeichern
@@ -629,8 +626,6 @@ def rebuild_full_portal(
         dist_dir = output_dir or STATIC_PORTAL_DIR
         dist_dir.mkdir(parents=True, exist_ok=True)
         _ensure_portal_assets(dist_dir)
-
-        manifest: dict[str, Any] = {"articles": {}}
 
         docs_to_publish = articles or []
         for doc in docs_to_publish:
