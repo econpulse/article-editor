@@ -921,6 +921,7 @@
 
     let tblRef = null;
     let copyFeedbackTimer = null;
+    let isRenderingGrid = false;
 
     function distributeEqualColumnWidths(columns) {
       if (!Array.isArray(columns) || columns.length === 0) return;
@@ -1491,7 +1492,13 @@
     }
 
     const renderGrid = () => {
-      gridScroll.innerHTML = "";
+      // Prevent synchronous blur on detached cell inputs from overwriting freshly updated model values (e.g. during TSV paste).
+      isRenderingGrid = true;
+      try {
+        gridScroll.innerHTML = "";
+      } finally {
+        isRenderingGrid = false;
+      }
       const tbl = document.createElement("table");
       tbl.className = "cms-grid-editor";
       tblRef = tbl;
@@ -1679,6 +1686,7 @@
           });
 
           cellInp.addEventListener("blur", function () {
+            if (isRenderingGrid || !cellInp.isConnected) return;
             commitCell();
           });
 
