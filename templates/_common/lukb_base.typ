@@ -211,7 +211,7 @@
 
   block(
     width: 100%,
-    inset: (bottom: 12pt),
+    inset: (bottom: 6pt),
   )[
     #render-brand-top-row(meta, inline-date: if not has-sub { display-date } else { "" })
     #if has-sub [
@@ -285,7 +285,7 @@
 
     #render-tags-row(meta, top-space: 6pt, bottom-space: 0pt)
   ]
-  v(8pt)
+  v(4pt)
 }
 
 #let render-executive-header(meta) = {
@@ -369,12 +369,12 @@
         ]
       ]
     ]
-    #v(6pt)
+    #v(3pt)
   ]
 
   render-tags-row(meta, top-space: 0pt, bottom-space: 6pt)
   line(length: 100%, stroke: 0.6pt + lukb-border)
-  v(6pt)
+  v(3pt)
 }
 
 // ============================================================================
