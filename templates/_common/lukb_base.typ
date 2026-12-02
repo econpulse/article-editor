@@ -386,7 +386,7 @@
   content-text,
   outline-level: none,
   h1-size: 14.5pt,
-  h2-size: 10.8pt,
+  h2-size: 10pt,
   h3-size: 9.8pt,
   above-space: 2.0em,
   h1-below: 6.5pt,
@@ -544,7 +544,7 @@
     stroke: (top: 0.75pt + lukb-navy),
     inset: (top: if is-margin { 6pt } else { 7pt }, bottom: if is-margin { 5pt } else { 6pt }),
     above: if is-floating { 0pt } else if is-margin { 0.4em } else { 2.0em },
-    below: if is-floating { 0pt } else if is-margin { 0.6em } else { 1.1em }
+    below: if is-floating { 0pt } else if is-margin { 0.6em } else { 2.0em }
   )[
     #render-box-title-subtitle(
       blk.title,
@@ -654,8 +654,8 @@
   let tbl-box = block(
     width: 100%,
     breakable: can-break,
-    above: if is-floating { 0pt } else if is-factsheet { 0.35em } else if is-margin { 0.4em } else { 1.1em },
-    below: if is-floating { 0pt } else if is-factsheet { 0.45em } else if is-margin { 0.6em } else { 1.1em }
+    above: if is-floating { 0pt } else if is-factsheet { 0.35em } else if is-margin { 0.4em } else { 2.0em },
+    below: if is-floating { 0pt } else if is-factsheet { 0.45em } else if is-margin { 0.6em } else { 2.0em }
   )[
     #set par(justify: false)
     #block(
@@ -2049,7 +2049,7 @@
         blk.text,
         outline-level: out-lvl,
         h1-size: 13.5pt,
-        h2-size: 10.5pt,
+        h2-size: 10pt,
         h3-size: 9.6pt,
         above-space: 1.8em,
         h1-below: 6pt,

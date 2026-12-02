@@ -1268,7 +1268,7 @@ def test_hybrid_full_width_float_and_overflow_fallback():
         ],
         rows=[
             {"k": f"Zeile {i:02d} Beschreibung eines längeren Inhalts", "v": f"{i}.0 %"}
-            for i in range(1, 35)
+            for i in range(1, 39)
         ],
     )
     five_paras = [

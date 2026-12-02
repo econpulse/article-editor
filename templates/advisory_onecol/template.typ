@@ -19,7 +19,7 @@
 #set text(
   font: font-body,
   weight: "light",
-  size: 9.5pt,
+  size: 10pt,
   fill: lukb-text,
   lang: "de",
   region: "CH",
