@@ -1184,8 +1184,9 @@ def render_timeseries_svg(
                 poly_coords.append(f"{x_px(pts[-1][0]):.1f},{z_y:.1f}")
                 svg_parts.append(f'    <polygon points="{" ".join(poly_coords)}" fill="{col}" fill-opacity="0.18"/>')
                 if "line" not in ctypes and "step" not in ctypes:
+                    stroke_w_area = "2.8" if is_column_layout else "2.3"
                     svg_parts.append(
-                        f'    <polyline fill="none" stroke="{col}" stroke-width="2.6" '
+                        f'    <polyline fill="none" stroke="{col}" stroke-width="{stroke_w_area}" '
                         f'stroke-linejoin="round" stroke-linecap="round" points="{" ".join(line_coords)}"/>'
                     )
         else:
@@ -1266,7 +1267,7 @@ def render_timeseries_svg(
                 slot_idx += 1
 
     # Ebene 4: STEP
-    stroke_w_main = "3.2" if is_column_layout else "2.6"
+    stroke_w_main = "3.8" if is_column_layout else "3.1"
     for s in resolved_series:
         if "step" not in s["chart_types_set"]:
             continue
