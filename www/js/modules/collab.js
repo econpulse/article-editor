@@ -448,6 +448,12 @@
             canvas.insertBefore(targetCard, refNode);
           }
         }
+      } else if (existingCard && canvas.children[idx] !== existingCard) {
+        // Fokussierte Karte bei geänderter Remote-Reihenfolge ohne DOM-Neubau mitverschieben
+        const refNode = canvas.children[idx] || null;
+        if (refNode !== existingCard) {
+          canvas.insertBefore(existingCard, refNode);
+        }
       }
       if (blk.type === "box_end") insideBox = false;
     });

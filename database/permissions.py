@@ -155,12 +155,12 @@ def list_article_permissions(article_id: str) -> list[dict[str, Any]]:
             .where(ArticlePermissionModel.article_id == article_id)
             .order_by(ArticlePermissionModel.granted_at.asc())
         ).all()
-        uids = {r.user_id for r in rows if r.user_id}
-        role_rows = (
-            session.scalars(select(UserRoleModel).where(UserRoleModel.user_id.in_(uids))).all()
-            if uids
-            else []
-        )
+        uids = list({r.user_id for r in rows if r.user_id})
+        role_rows: list[UserRoleModel] = []
+        for i in range(0, len(uids), 1000):
+            role_rows.extend(
+                session.scalars(select(UserRoleModel).where(UserRoleModel.user_id.in_(uids[i : i + 1000]))).all()
+            )
         names_by_uid = {rr.user_id: (rr.display_name or rr.user_id) for rr in role_rows}
         active_by_uid = {rr.user_id: bool(rr.is_active) for rr in role_rows}
         return [
@@ -722,13 +722,14 @@ def list_admin_articles(
 
         perms_by_aid: dict[str, list[dict[str, str]]] = {}
         if aids:
-            perm_rows = session.scalars(
-                select(ArticlePermissionModel).where(ArticlePermissionModel.article_id.in_(aids))
-            ).all()
-            for p in perm_rows:
-                perms_by_aid.setdefault(p.article_id, []).append(
-                    {"user_id": p.user_id, "role": p.role}
-                )
+            for i in range(0, len(aids), 1000):
+                perm_rows = session.scalars(
+                    select(ArticlePermissionModel).where(ArticlePermissionModel.article_id.in_(aids[i : i + 1000]))
+                ).all()
+                for p in perm_rows:
+                    perms_by_aid.setdefault(p.article_id, []).append(
+                        {"user_id": p.user_id, "role": p.role}
+                    )
 
         res: list[dict[str, Any]] = []
         for a in articles:

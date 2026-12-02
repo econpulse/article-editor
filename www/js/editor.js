@@ -2537,9 +2537,14 @@
 
     // 1. Lädt einen kompletten Artikel in den Editor
     window.Shiny.addCustomMessageHandler("lukb_load_article", function (msg) {
-      if (state.autosaveTimer) {
+      if (typeof E.resetPendingStateOnArticleLoad === "function") {
+        E.resetPendingStateOnArticleLoad();
+      } else if (state.autosaveTimer) {
         clearTimeout(state.autosaveTimer);
         state.autosaveTimer = null;
+      }
+      if (typeof E.resetPdfPreviewCache === "function") {
+        E.resetPdfPreviewCache();
       }
       if (msg.self_session_id) {
         state.selfSessionId = msg.self_session_id;
@@ -2772,6 +2777,9 @@
       const refreshBtn = document.getElementById("btn_refresh_preview");
 
       if (msg.error) {
+        if (typeof E.resetPdfPreviewCache === "function") {
+          E.resetPdfPreviewCache();
+        }
         if (pdfContainer) {
           const escMsg = E.escapeHtml ? E.escapeHtml(msg.error) : msg.error;
           pdfContainer.innerHTML =

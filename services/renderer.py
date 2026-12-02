@@ -862,7 +862,7 @@ def render_pdf_bytes(doc: ArticleDocument, interactive_links: bool = False) -> b
     return pdf_bytes
 
 
-def render_publication_package(doc: ArticleDocument) -> tuple[bytes | None, str]:
+def render_publication_package(doc: ArticleDocument, *, strict_pdf: bool = True) -> tuple[bytes | None, str]:
     """
     Rendert PDF und Web-HTML für einen Publikationsauftrag unter Verwendung
     desselben Marktdatenstands für beide Ausgabeformate.
@@ -871,7 +871,10 @@ def render_publication_package(doc: ArticleDocument) -> tuple[bytes | None, str]
         pdf_bytes: bytes | None = None
         try:
             pdf_bytes = render_pdf_bytes(doc)
-        except Exception:
+        except Exception as exc:
+            logger.exception("PDF-Rendering für Publikationspaket fehlgeschlagen (%s): %s", doc.id, exc)
+            if strict_pdf:
+                raise
             pdf_bytes = None
         web_html = render_web_html(doc)
     return pdf_bytes, web_html

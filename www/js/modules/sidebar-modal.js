@@ -903,7 +903,10 @@
     setVal("meta-lead", meta.lead || "");
     setVal("meta-disclaimer", meta.disclaimer || "");
 
-    renderAuthorsList();
+    const activeEl = typeof document !== "undefined" ? document.activeElement : null;
+    if (!activeEl || !activeEl.closest("#meta-authors-container")) {
+      renderAuthorsList();
+    }
     renderTagsList();
     updateLiveStatsCounter();
   }

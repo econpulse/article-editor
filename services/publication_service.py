@@ -12,7 +12,7 @@ import json
 import logging
 import shutil
 import tempfile
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
@@ -403,6 +403,16 @@ def _finalize_unpublish_success(job_id: int, new_status: str = "draft") -> dict[
     }
 
 
+_STALE_JOB_TIMEOUT = timedelta(minutes=15)
+_TRANSIENT_JOB_STATUSES = ("pending", "rendering", "uploading", "deploying")
+
+
+def _as_utc(dt: datetime | None) -> datetime | None:
+    if dt is None:
+        return None
+    return dt if dt.tzinfo is not None else dt.replace(tzinfo=timezone.utc)
+
+
 def _has_active_job_for_channel(session, target_channel: str, exclude_job_id: int | None = None) -> PublicationJobModel | None:
     stmt = select(PublicationJobModel).where(
         PublicationJobModel.target_channel == target_channel,
@@ -410,7 +420,17 @@ def _has_active_job_for_channel(session, target_channel: str, exclude_job_id: in
     )
     if exclude_job_id is not None:
         stmt = stmt.where(PublicationJobModel.id != exclude_job_id)
-    return session.scalars(stmt).first()
+    now = _utc_now()
+    for job in session.scalars(stmt).all():
+        if job.status in _TRANSIENT_JOB_STATUSES:
+            last_touch = _as_utc(job.updated_at) or _as_utc(job.created_at)
+            if last_touch is not None and (now - last_touch) > _STALE_JOB_TIMEOUT:
+                job.status = "failed"
+                job.error_message = "Auftrag nach Zeitüberschreitung (Worker-Abbruch) automatisch zurückgesetzt."
+                job.completed_at = now
+                continue
+        return job
+    return None
 
 
 def _mark_job_failed(job_id: int, error_message: str) -> dict[str, Any]:
@@ -770,6 +790,7 @@ def poll_publication_job(job_id: int) -> dict[str, Any]:
             if job and job.status != "succeeded":
                 job.status = "failed"
                 job.error_message = task_res.get("error")
+                job.completed_at = _utc_now()
         return {"success": False, "state": "failed", "job_id": job_id, "error": task_res.get("error")}
 
     return {"success": False, "state": "unknown", "job_id": job_id, "error": task_res.get("error")}

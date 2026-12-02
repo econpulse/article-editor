@@ -55,6 +55,8 @@ class SessionState:
         self.current_article_id: reactive.Value[str] = reactive.Value("")
         self.current_doc: reactive.Value[ArticleDocument | None] = reactive.Value(None)
         self._active_article_id_plain: str = ""
+        self._revoked_article_ids: set[str] = set()
+        self._load_seq: int = 0
         self._session_closed: bool = False
         self._preview_running: bool = False
         self._preview_pending_job: dict[str, Any] | None = None
@@ -109,6 +111,8 @@ class SessionState:
         )
 
     def _revoke_article_from_session(self, revoked_article_id: str) -> None:
+        if revoked_article_id:
+            self._revoked_article_ids.add(revoked_article_id)
         if self._active_article_id_plain == revoked_article_id:
             self._active_article_id_plain = ""
             self.current_article_id.set("")
@@ -252,9 +256,13 @@ class SessionState:
                     logger.exception("Web HTML Preview-Fehler")
                     web_html = f"<pre>Fehler beim HTML-Rendering: {html.escape(str(exc))}</pre>"
 
-        # Überholte Ergebnisse verwerfen, falls Benutzer inzwischen Artikel gewechselt hat
+        # Überholte oder entzogene Ergebnisse verwerfen
         active_aid = self._active_article_id_plain
-        if self._session_closed or (active_aid and active_aid != target_article_id):
+        if (
+            self._session_closed
+            or target_article_id in self._revoked_article_ids
+            or (active_aid and active_aid != target_article_id)
+        ):
             return None, None
 
         await self.safe_send(
@@ -283,9 +291,9 @@ class SessionState:
                 mode = job["mode"]
                 client_edit_seq = job.get("client_edit_seq")
 
-                # Überholten Auftrag überspringen, bevor Typst gestartet wird
+                # Überholten oder entzogenen Auftrag überspringen, bevor Typst gestartet wird
                 active_aid = self._active_article_id_plain
-                if active_aid and active_aid != doc.id:
+                if doc.id in self._revoked_article_ids or (active_aid and active_aid != doc.id):
                     continue
 
                 await self.send_preview(
@@ -374,10 +382,14 @@ class SessionState:
 
     async def load_and_broadcast_article(self, article_id: str) -> None:
         """Lädt einen berechtigten Artikel, setzt den Session-Zustand und informiert Co-Autoren."""
+        self._load_seq += 1
+        req_seq = self._load_seq
         uid = self.current_user_id
 
         if article_id:
             has_access = await asyncio.to_thread(check_article_permission, article_id, uid, "read")
+            if self._session_closed or req_seq != self._load_seq:
+                return
             if not has_access:
                 self.notify(
                     "Kein Zugriff auf diesen Artikel.",
@@ -400,6 +412,8 @@ class SessionState:
             return loaded_doc, a_map, tickers, pub_sync
 
         doc, assets_map, available_tickers, publish_sync = await asyncio.to_thread(_load_doc_and_assets)
+        if self._session_closed or req_seq != self._load_seq:
+            return
         if doc is None:
             set_peer_article(self.session_id, "")
             self.sync_active_article_id("")
@@ -414,6 +428,7 @@ class SessionState:
             )
             return
 
+        self._revoked_article_ids.discard(doc.id)
         prev_article_id = set_peer_article(self.session_id, doc.id)
         self.sync_active_article_id(doc.id)
         self.current_doc.set(doc)

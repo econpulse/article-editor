@@ -221,7 +221,8 @@ def register_editor_handlers(
             if payload.get("base_article"):
                 try:
                     base_doc = ArticleDocument.model_validate(payload["base_article"])
-                except Exception:
+                except Exception as base_exc:
+                    logger.warning("base_article Validierung fehlgeschlagen (%s): %s", doc.id, base_exc)
                     base_doc = None
 
             user_label = state.current_user
@@ -236,6 +237,10 @@ def register_editor_handlers(
                 preserve_db_status=True,
             )
             merged_doc = save_info.pop("doc_obj", None) or ArticleDocument.model_validate(save_info["article"])
+            active_plain = getattr(state, "_active_article_id_plain", "")
+            if active_plain and active_plain != merged_doc.id:
+                logger.info("Autosave-Abschluss verworfen, da Session zu Artikel %s gewechselt hat.", active_plain)
+                return
             state.sync_active_article_id(merged_doc.id)
             state.current_doc.set(merged_doc)
 

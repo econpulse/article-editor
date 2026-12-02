@@ -474,6 +474,11 @@
     }
   }
 
+  function resetPdfPreviewCache() {
+    _lastRenderedPdfBase64 = "";
+    cancelActivePdfRendering();
+  }
+
   Object.assign(E, {
     cancelActivePdfRendering: cancelActivePdfRendering,
     computeVisiblePageIndices: computeVisiblePageIndices,
@@ -482,5 +487,6 @@
     ensurePdfClickNavigation: ensurePdfClickNavigation,
     renderPdfPreview: renderPdfPreview,
     renderVisiblePdfPages: renderVisiblePdfPages,
+    resetPdfPreviewCache: resetPdfPreviewCache,
   });
 })();

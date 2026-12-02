@@ -29,7 +29,13 @@ from database.models import (
     MediaVersionModel,
     PublishedSnapshotModel,
     TimeSeriesModel,
+    UserRoleModel,
 )
+
+
+def _chunked(items: list[Any] | set[Any], size: int = 1000) -> list[list[Any]]:
+    seq = list(items)
+    return [seq[i : i + size] for i in range(0, len(seq), size)]
 from database.permissions import (
     check_article_permission,
     get_accessible_article_ids,
@@ -1153,31 +1159,32 @@ def get_published_snapshot_blobs(
 def get_published_snapshot_blobs_by_ids(
     article_ids: set[str] | list[str],
 ) -> dict[str, dict[str, Any]]:
-    """Lädt aktive HTML- und PDF-Blobs für mehrere publizierte Artikel in einem einzigen Batch-Query."""
+    """Lädt aktive HTML- und PDF-Blobs für mehrere publizierte Artikel gebündelt (MSSQL-chunked)."""
     ids = [str(aid).strip() for aid in article_ids if aid]
     if not ids:
         return {}
+    res: dict[str, dict[str, Any]] = {}
     with get_db_session() as session:
-        stmt = (
-            select(
-                PublishedSnapshotModel.article_id,
-                PublishedSnapshotModel.html_content,
-                PublishedSnapshotModel.pdf_bytes,
+        for chunk in _chunked(ids):
+            stmt = (
+                select(
+                    PublishedSnapshotModel.article_id,
+                    PublishedSnapshotModel.html_content,
+                    PublishedSnapshotModel.pdf_bytes,
+                )
+                .where(
+                    PublishedSnapshotModel.article_id.in_(chunk),
+                    PublishedSnapshotModel.is_active == True,
+                )
+                .order_by(desc(PublishedSnapshotModel.version))
             )
-            .where(
-                PublishedSnapshotModel.article_id.in_(ids),
-                PublishedSnapshotModel.is_active == True,
-            )
-            .order_by(desc(PublishedSnapshotModel.version))
-        )
-        res: dict[str, dict[str, Any]] = {}
-        for row in session.execute(stmt).all():
-            if row.article_id not in res:
-                res[row.article_id] = {
-                    "html_content": row.html_content,
-                    "pdf_bytes": row.pdf_bytes,
-                }
-        return res
+            for row in session.execute(stmt).all():
+                if row.article_id not in res:
+                    res[row.article_id] = {
+                        "html_content": row.html_content,
+                        "pdf_bytes": row.pdf_bytes,
+                    }
+    return res
 
 
 def get_article_snapshot_history(article_id: str) -> list[dict[str, Any]]:
@@ -1320,18 +1327,47 @@ def _filter_accessible_asset_ids(
         return {r.id for r in rows}
 
     row_ids = [r.id for r in rows]
-    mv_stmt = (
-        select(
-            MediaVersionModel.asset_id,
-            MediaEntryModel.approval_status,
-            MediaEntryModel.origin_article_id,
-        )
-        .join(MediaEntryModel, MediaEntryModel.id == MediaVersionModel.media_id)
-        .where(MediaVersionModel.asset_id.in_(row_ids))
-    )
     media_by_asset: dict[str, tuple[str, str | None]] = {}
-    for asset_id_val, approval_status, origin_aid in session.execute(mv_stmt).all():
-        media_by_asset[str(asset_id_val)] = (str(approval_status or ""), origin_aid)
+    for chunk in _chunked(row_ids):
+        mv_stmt = (
+            select(
+                MediaVersionModel.asset_id,
+                MediaEntryModel.approval_status,
+                MediaEntryModel.origin_article_id,
+            )
+            .join(MediaEntryModel, MediaEntryModel.id == MediaVersionModel.media_id)
+            .where(MediaVersionModel.asset_id.in_(chunk))
+        )
+        for asset_id_val, approval_status, origin_aid in session.execute(mv_stmt).all():
+            media_by_asset[str(asset_id_val)] = (str(approval_status or ""), origin_aid)
+
+    # Benutzer-Berechtigungen einmalig innerhalb der offenen Session laden (vermeidet N+1 DB-Sessions)
+    uid = normalize_user_id(user_id) if user_id is not None else ""
+    user_allowed_aids: set[str] = set()
+    user_is_valid = True
+    if user_id is not None:
+        if not uid or is_technical_session_user(uid):
+            user_is_valid = False
+        else:
+            role_row = session.get(UserRoleModel, uid)
+            if role_row is not None and not bool(role_row.is_active):
+                user_is_valid = False
+        if user_is_valid:
+            candidate_aids = {
+                r.article_id or (media_by_asset.get(r.id) or ("", None))[1]
+                for r in rows
+            }
+            candidate_aids = {
+                aid for aid in candidate_aids if aid and (article_id is None or aid == article_id)
+            }
+            for chunk in _chunked(candidate_aids):
+                perm_rows = session.scalars(
+                    select(ArticlePermissionModel.article_id).where(
+                        ArticlePermissionModel.article_id.in_(chunk),
+                        ArticlePermissionModel.user_id == uid,
+                    )
+                ).all()
+                user_allowed_aids.update(str(aid) for aid in perm_rows if aid)
 
     allowed: set[str] = set()
     for r in rows:
@@ -1351,9 +1387,7 @@ def _filter_accessible_asset_ids(
             continue
         if article_id is not None and bound_aid != article_id:
             continue
-        if user_id is not None and not check_article_permission(
-            bound_aid, user_id, "read", allow_admin_override=False
-        ):
+        if user_id is not None and (not user_is_valid or bound_aid not in user_allowed_aids):
             continue
         allowed.add(r.id)
 
@@ -1401,8 +1435,9 @@ def get_assets_by_ids(
     if not cleaned_ids:
         return {}
     with get_db_session() as session:
-        stmt = select(AssetModel).where(AssetModel.id.in_(cleaned_ids))
-        rows = session.scalars(stmt).all()
+        rows: list[AssetModel] = []
+        for chunk in _chunked(cleaned_ids):
+            rows.extend(session.scalars(select(AssetModel).where(AssetModel.id.in_(chunk))).all())
         allowed = _filter_accessible_asset_ids(
             session,
             rows,
@@ -2091,13 +2126,14 @@ def init_db_and_seed() -> None:
             ]
             revs_by_aid: dict[str, list[str]] = {}
             if empty_ids:
-                rev_rows = session.execute(
-                    select(ArticleRevisionModel.article_id, ArticleRevisionModel.snapshot_json)
-                    .where(ArticleRevisionModel.article_id.in_(empty_ids))
-                    .order_by(desc(ArticleRevisionModel.saved_at))
-                ).all()
-                for aid, snap_json in rev_rows:
-                    revs_by_aid.setdefault(aid, []).append(snap_json)
+                for chunk in _chunked(empty_ids):
+                    rev_rows = session.execute(
+                        select(ArticleRevisionModel.article_id, ArticleRevisionModel.snapshot_json)
+                        .where(ArticleRevisionModel.article_id.in_(chunk))
+                        .order_by(desc(ArticleRevisionModel.saved_at))
+                    ).all()
+                    for aid, snap_json in rev_rows:
+                        revs_by_aid.setdefault(aid, []).append(snap_json)
             for row in all_rows:
                 if not row.disclaimer or row.disclaimer.strip() == LEGACY_LUKB_DISCLAIMER:
                     row.disclaimer = DEFAULT_LUKB_DISCLAIMER

@@ -1221,8 +1221,16 @@
     }
 
     const ackSeq = msg.client_edit_seq;
+    const hasAckSeq = ackSeq !== undefined && ackSeq !== null;
+    const ackNum = hasAckSeq ? Number(ackSeq) : null;
+    const isStaleOutOfOrderAck =
+      hasAckSeq && ackNum < Number(state.lastSavedSeq || 0);
+    if (isStaleOutOfOrderAck) {
+      return false;
+    }
+
     const hasNewerEdits =
-      ackSeq !== undefined && ackSeq !== null && Number(ackSeq) !== Number(state.editSeq);
+      hasAckSeq && ackNum < Number(state.editSeq);
 
     if (msg.article) {
       if (msg.article.version !== undefined) {
@@ -1240,11 +1248,13 @@
 
     if (hasNewerEdits) {
       state.isDirty = true;
-      if (ackSeq !== undefined && ackSeq !== null && Number(ackSeq) > (state.lastSavedSeq || 0)) {
-        state.lastSavedSeq = Number(ackSeq);
+      if (hasAckSeq && ackNum > (state.lastSavedSeq || 0)) {
+        state.lastSavedSeq = ackNum;
       }
       setAutosaveIndicator("dirty", "Ungespeicherte Änderungen …");
-      if (saveAckWaiters.length > 0) {
+      const hasNewerPending =
+        state.pendingSaveSeq !== null && hasAckSeq && Number(state.pendingSaveSeq) > ackNum;
+      if (saveAckWaiters.length > 0 && !hasNewerPending) {
         flushAutosave(false);
       }
     } else {
@@ -1860,6 +1870,40 @@
   }
 
 
+  function resetPendingStateOnArticleLoad() {
+    if (state.autosaveTimer) {
+      clearTimeout(state.autosaveTimer);
+      state.autosaveTimer = null;
+    }
+    if (previewDebounceTimer) {
+      clearTimeout(previewDebounceTimer);
+      previewDebounceTimer = null;
+    }
+    if (statsDebounceTimer) {
+      clearTimeout(statsDebounceTimer);
+      statsDebounceTimer = null;
+    }
+    if (state.dbChartTimers) {
+      Object.keys(state.dbChartTimers).forEach(function (k) {
+        clearTimeout(state.dbChartTimers[k]);
+      });
+      state.dbChartTimers = {};
+    }
+    if (state.customChartTimers) {
+      Object.keys(state.customChartTimers).forEach(function (k) {
+        clearTimeout(state.customChartTimers[k]);
+      });
+      state.customChartTimers = {};
+    }
+    state.pendingSaveSeq = null;
+    while (saveAckWaiters.length > 0) {
+      const waiter = saveAckWaiters.pop();
+      if (waiter && typeof waiter.finish === "function") {
+        waiter.finish(false);
+      }
+    }
+  }
+
   Object.assign(E, {
     BLOCK_TYPE_CATALOG: BLOCK_TYPE_CATALOG,
     CHART_PALETTES: CHART_PALETTES,
@@ -1894,6 +1938,7 @@
     performUndo: performUndo,
     pushUndo: pushUndo,
     requestLivePreview: requestLivePreview,
+    resetPendingStateOnArticleLoad: resetPendingStateOnArticleLoad,
     resolveCurrentBlock: resolveCurrentBlock,
     sanitizeRichTextHtml: sanitizeRichTextHtml,
     sendShinyEvent: sendShinyEvent,

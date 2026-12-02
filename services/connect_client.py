@@ -181,6 +181,13 @@ def deploy_bundle_to_connect(bundle_path: Path) -> dict[str, Any]:
         logger.error(f"Verbindungsfehler beim Connect Bundle Upload: {exc}")
         return {"success": False, "deployed": False, "error": str(exc)}
 
+    if not bundle_id:
+        return {
+            "success": False,
+            "deployed": False,
+            "error": "Connect Bundle Upload lieferte keine gültige bundle_id zurück.",
+        }
+
     logger.info(f"Bundle erfolgreich hochgeladen (Bundle ID: {bundle_id}). Starte Deployment...")
 
     # 2. Deployment aktivieren
@@ -211,7 +218,7 @@ def deploy_bundle_to_connect(bundle_path: Path) -> dict[str, Any]:
 
     # 3. Task-Status abfragen (nur explizites finished=True & code=0 gilt als Erfolg!)
     if task_id:
-        task_res = poll_connect_task(task_id, max_polls=5, interval_sec=1.0)
+        task_res = poll_connect_task(task_id, max_polls=20, interval_sec=1.5)
         if task_res["state"] == "failed":
             return {
                 "success": False,
@@ -247,8 +254,8 @@ def deploy_bundle_to_connect(bundle_path: Path) -> dict[str, Any]:
 def poll_connect_task(
     task_id: str,
     *,
-    max_polls: int = 5,
-    interval_sec: float = 1.0,
+    max_polls: int = 20,
+    interval_sec: float = 1.5,
 ) -> dict[str, Any]:
     """
     Fragt den Status eines laufenden Posit-Connect-Tasks ab.
@@ -269,12 +276,16 @@ def poll_connect_task(
     poll_url = f"{base_api}/tasks/{task_id}"
     poll_req = urllib.request.Request(poll_url, headers=headers, method="GET")
 
+    last_err: str | None = None
+    consecutive_errors = 0
     for idx in range(max(1, max_polls)):
         if idx > 0 and interval_sec > 0:
             time.sleep(interval_sec)
         try:
             with urllib.request.urlopen(poll_req, context=ctx, timeout=10) as resp:
                 task_data = json.loads(resp.read().decode("utf-8"))
+                consecutive_errors = 0
+                last_err = None
                 if task_data.get("finished", False):
                     code = int(task_data.get("code", 0) or 0)
                     if code == 0:
@@ -288,12 +299,20 @@ def poll_connect_task(
                         "error": f"Connect Task fehlgeschlagen (Code {code}): {err_tail}".strip(),
                     }
         except Exception as exc:
-            logger.warning(f"Statusabfrage für Connect Task {task_id} fehlgeschlagen: {exc}")
-            return {"state": "unknown", "finished": False, "code": None, "error": str(exc)}
+            consecutive_errors += 1
+            last_err = str(exc)
+            logger.warning(
+                "Statusabfrage für Connect Task %s fehlgeschlagen (Versuch %d): %s",
+                task_id,
+                consecutive_errors,
+                exc,
+            )
+            if consecutive_errors >= 3:
+                return {"state": "unknown", "finished": False, "code": None, "error": last_err}
 
     return {
         "state": "unknown",
         "finished": False,
         "code": None,
-        "error": f"Connect Task {task_id} nach {max_polls} Abfragen noch nicht beendet.",
+        "error": last_err or f"Connect Task {task_id} nach {max_polls} Abfragen noch nicht beendet.",
     }

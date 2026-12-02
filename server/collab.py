@@ -429,6 +429,8 @@ async def broadcast_article_sync(
     doc_payload = doc.model_dump()
     send_tasks = []
     for sid, info in targets:
+        if info.get("article_id") != article_id:
+            continue
         sess: Session | None = info.get("session")
         sync_cb = info.get("sync_doc_cb")
         if callable(sync_cb):
@@ -516,6 +518,7 @@ async def broadcast_preview_to_coauthors(
                     peer_sess,
                     "lukb_update_preview",
                     {
+                        "article_id": doc.id,
                         "pdf_base64": shared_pdf_base64 if (peer_auto and peer_mode == "pdf") else None,
                         "web_html": shared_html if peer_mode == "web" else None,
                         "typst_skipped": not (peer_auto and peer_mode == "pdf"),
