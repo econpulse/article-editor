@@ -1426,11 +1426,21 @@
       {% set gutter_cls = "is-compact" if (blk.gutter | default("normal")) == "compact" else "" %}
       <div class="blk-grid-group {{ valign_cls }} {{ gutter_cls }} {% if blk.layout == 'full' and not in_box %}blk-full-span{% endif %}"
            style="grid-template-columns: {{ grid_cols_css }};">
-        {% for child in blk.children %}
-          <div class="blk-grid-cell">
-            {{ render_single_block(child, in_box=true) }}
-          </div>
-        {% endfor %}
+        {% if blk.cells is defined %}
+          {% for cell in blk.cells %}
+            <div class="blk-grid-cell">
+              {% for item in cell %}
+                {{ render_single_block(item, in_box=true) }}
+              {% endfor %}
+            </div>
+          {% endfor %}
+        {% else %}
+          {% for child in blk.children %}
+            <div class="blk-grid-cell">
+              {{ render_single_block(child, in_box=true) }}
+            </div>
+          {% endfor %}
+        {% endif %}
       </div>
 
     {% elif blk.type == "publications" %}

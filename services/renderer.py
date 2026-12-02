@@ -164,7 +164,23 @@ def _group_blocks_into_render_items(blocks: list[dict[str, Any]]) -> list[dict[s
     grouped: list[dict[str, Any]] = []
     stack: list[dict[str, Any]] = []
 
+    def _build_grid_cells(children: list[dict[str, Any]]) -> list[list[dict[str, Any]]]:
+        """Fasst Überschriften (`heading`) mit dem nachfolgenden Block zu einer gemeinsamen Grid-Zelle zusammen."""
+        cells: list[list[dict[str, Any]]] = []
+        pending_headings: list[dict[str, Any]] = []
+        for child in children:
+            if child.get("type") == "heading":
+                pending_headings.append(child)
+            else:
+                cells.append([*pending_headings, child])
+                pending_headings = []
+        if pending_headings:
+            cells.append(pending_headings)
+        return cells
+
     def _emit_container(container: dict[str, Any]) -> None:
+        if container.get("type") == "grid_group":
+            container["cells"] = _build_grid_cells(container.get("children", []))
         if stack:
             stack[-1]["children"].append(container)
         else:
@@ -2134,10 +2150,10 @@ def render_docx_bytes(doc_model: ArticleDocument) -> bytes:
             container.add_paragraph().paragraph_format.space_after = Pt(4)
 
         elif btype == "grid_group":
-            children = blk.get("children", [])
-            if children:
+            cells = blk.get("cells") or [[c] for c in blk.get("children", [])]
+            if cells:
                 cols_n = max(1, min(3, int(blk.get("columns", 2) or 2)))
-                rows_n = (len(children) + cols_n - 1) // cols_n
+                rows_n = (len(cells) + cols_n - 1) // cols_n
                 tbl = container.add_table(rows=rows_n, cols=cols_n)
                 tbl.alignment = WD_TABLE_ALIGNMENT.CENTER
                 tblPr = tbl._tbl.tblPr
@@ -2150,13 +2166,14 @@ def render_docx_bytes(doc_model: ArticleDocument) -> bytes:
                         f'</w:tblBorders>'
                     )
                 )
-                for idx, child in enumerate(children):
+                for idx, cell_items in enumerate(cells):
                     r_i = idx // cols_n
                     c_i = idx % cols_n
                     cell = tbl.rows[r_i].cells[c_i]
                     cell.vertical_alignment = WD_ALIGN_VERTICAL.TOP
                     _set_docx_cell_margins(cell, top=60, bottom=60, left=80, right=80)
-                    _render_block(cell, child)
+                    for item in cell_items:
+                        _render_block(cell, item)
                 container.add_paragraph().paragraph_format.space_after = Pt(4)
 
     for item in grouped_blocks:

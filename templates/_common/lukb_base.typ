@@ -1476,7 +1476,8 @@
   render-cell-fn: none,
 ) = {
   let children = blk.at("children", default: ())
-  if children.len() == 0 or render-cell-fn == none { return }
+  let cells = blk.at("cells", default: children.map(c => (c,)))
+  if cells.len() == 0 or render-cell-fn == none { return }
 
   let is-floating = allow-float and (not in-box) and (not is-margin) and (blk.at("layout", default: "full") == "full") and (not inline-full)
   let req-cols = calc.max(1, calc.min(3, int(blk.at("columns", default: 2))))
@@ -1524,13 +1525,21 @@
         column-gutter: col-gutter,
         row-gutter: row-gutter,
         align: cell-align,
-        ..children.map(child => {
-          show heading: set block(above: 0.4em, below: 0.45em)
+        ..cells.map(cell-items => {
+          let render-cell-items() = for (idx, item) in cell-items.enumerate() {
+            if idx == 0 and item.type == "heading" {
+              show heading: set block(above: 0pt, below: 0.45em)
+              render-cell-fn(item, cell-compact)
+            } else {
+              show heading: set block(above: 0.4em, below: 0.45em)
+              render-cell-fn(item, cell-compact)
+            }
+          }
           if cell-compact {
             set par(justify: false)
-            render-cell-fn(child, cell-compact)
+            render-cell-items()
           } else {
-            render-cell-fn(child, cell-compact)
+            render-cell-items()
           }
         })
       )

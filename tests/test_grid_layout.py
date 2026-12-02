@@ -89,6 +89,34 @@ def test_grid_grouping_and_nesting_with_boxes():
     assert {t["term"] for t in terms} == {"SMI"}
 
 
+def test_grid_headings_stay_with_following_block():
+    flat = [
+        {"type": "grid_start", "columns": 2},
+        {"type": "heading", "level": 2, "text": "Spalte 1 Titel"},
+        {"type": "richtext", "html": "<p>Spalte 1 Text</p>"},
+        {"type": "heading", "level": 2, "text": "Spalte 2 Ober"},
+        {"type": "heading", "level": 3, "text": "Spalte 2 Unter"},
+        {"type": "richtext", "html": "<p>Spalte 2 Text</p>"},
+        {"type": "grid_end"},
+    ]
+    grouped = _group_blocks_into_render_items(flat)
+    assert len(grouped) == 1
+    cells = grouped[0]["cells"]
+    assert len(cells) == 2
+    assert [b["type"] for b in cells[0]] == ["heading", "richtext"]
+    assert [b["type"] for b in cells[1]] == ["heading", "heading", "richtext"]
+
+    doc = ArticleDocument(
+        template_id="advisory_onecol",
+        metadata=ArticleMetadata(title="Heading in Grid", publication_date="2026-12-02"),
+        blocks=flat,
+    )
+    pdf_bytes = render_pdf_bytes(doc)
+    assert pdf_bytes.startswith(b"%PDF-")
+    html_out = render_web_html(doc)
+    assert html_out.count('class="blk-grid-cell"') == 2
+
+
 def _build_grid_sample_doc(template_id: str) -> ArticleDocument:
     return ArticleDocument(
         template_id=template_id,
