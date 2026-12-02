@@ -43,29 +43,6 @@
 // Hilfsfunktionen (Datum, Textbereinigung, Bildpfade)
 // ============================================================================
 
-// Misst die tatsächliche gerenderte Zeilenanzahl eines Absatzes in der realen
-// Spaltenbreite: Absätze bis <= max-lines (Standard: 5 Zeilen) bleiben unteilbar
-// (kein 2+2 / 2+3 Umbruch), längere Absätze fliessen normal und sind über
-// `costs: (orphan: 10000%, widow: 10000%)` vor 1-zeiligen Witwen/Waisen geschützt.
-#let smart-par(body, max-lines: 5) = layout(avail => context {
-  if avail.width <= 0pt or avail.width >= 10000pt {
-    body
-  } else {
-    let h1 = measure(block(width: avail.width)[Ag]).height
-    let h2 = measure(block(width: avail.width)[Ag\ Ag]).height
-    let line-step = calc.max(1pt, h2 - h1)
-    let max-h = h1 + (max-lines - 1) * line-step + 1pt
-    let body-h = measure(block(width: avail.width, body)).height
-    if body-h <= max-h {
-      block(width: 100%, breakable: false, body)
-    } else {
-      body
-    }
-  }
-})
-
-#let eval-richtext(markup-str) = eval(markup-str, mode: "markup", scope: (smart-par: smart-par))
-
 #let format-pub-date(d) = {
   if d == none or d == "" { return "" }
   let s = str(d).trim()
@@ -122,6 +99,40 @@
   let fid = str(field-id).trim()
   if fid == "" { return body }
   link("https://cms-block.invalid/meta/" + fid, body)
+}
+
+// Misst die tatsächliche gerenderte Zeilenanzahl eines Absatzes in der realen
+// Spaltenbreite: Absätze bis <= max-lines (Standard: 5 Zeilen) bleiben unteilbar
+// (kein 2+2 / 2+3 Umbruch), längere Absätze fliessen normal und sind über
+// `costs: (orphan: 10000%, widow: 10000%)` vor 1-zeiligen Witwen/Waisen geschützt.
+#let smart-par(body, max-lines: 5) = layout(avail => context {
+  if avail.width <= 0pt or avail.width >= 10000pt {
+    body
+  } else {
+    let h1 = measure(block(width: avail.width)[Ag]).height
+    let h2 = measure(block(width: avail.width)[Ag\ Ag]).height
+    let line-step = calc.max(1pt, h2 - h1)
+    let max-h = h1 + (max-lines - 1) * line-step + 1pt
+    let body-h = measure(block(width: avail.width, body)).height
+    if body-h <= max-h {
+      block(width: 100%, breakable: false, body)
+    } else {
+      body
+    }
+  }
+})
+
+#let eval-richtext(markup-str, link-blk: none) = {
+  let linked-smart-par(body, max-lines: 5) = smart-par(
+    if link-blk != none { cms-link-block(link-blk, body) } else { body },
+    max-lines: max-lines,
+  )
+  let res = eval(markup-str, mode: "markup", scope: (smart-par: linked-smart-par))
+  if link-blk != none and not markup-str.contains("#smart-par[") {
+    cms-link-block(link-blk, res)
+  } else {
+    res
+  }
 }
 
 // ============================================================================
@@ -414,6 +425,7 @@
   above-space: 2.0em,
   h1-below: 6.5pt,
   below-space: 0.68em,
+  link-blk: none,
 ) = {
   let eff-outline-level = if outline-level != none { outline-level } else { level }
   let sz = if level == 1 { h1-size } else if level == 2 { h2-size } else { h3-size }
@@ -438,7 +450,7 @@
           #set text(hyphenate: false)
           #set par(leading: lead, justify: false)
           // NOTIZ (vorherige Schrift): font: font-heading, weight: "medium"
-          #heading(level: eff-outline-level, outlined: do-outline)[#text(font: font-bold, weight: "bold", size: sz, fill: col)[#content-text]]
+          #heading(level: eff-outline-level, outlined: do-outline)[#if link-blk != none { cms-link-block(link-blk, text(font: font-bold, weight: "bold", size: sz, fill: col)[#content-text]) } else { text(font: font-bold, weight: "bold", size: sz, fill: col)[#content-text] }]
         ],
         line(length: 100%, stroke: 0.75pt + lukb-navy)
       )
@@ -455,7 +467,7 @@
       #set text(hyphenate: false)
       #set par(leading: lead, justify: false)
       // NOTIZ (vorherige Schrift): font: font-heading, weight: "medium"
-      #heading(level: eff-outline-level, outlined: do-outline)[#text(font: font-bold, weight: "bold", size: sz, fill: col)[#content-text]]
+      #heading(level: eff-outline-level, outlined: do-outline)[#if link-blk != none { cms-link-block(link-blk, text(font: font-bold, weight: "bold", size: sz, fill: col)[#content-text]) } else { text(font: font-bold, weight: "bold", size: sz, fill: col)[#content-text] }]
     ]
   }
 }
@@ -1574,10 +1586,10 @@
   } else {
     let rendered = if blk.type == "heading" {
       let out-lvl = blk.at("outline_level", default: none)
-      render-heading(blk.level, blk.text, outline-level: out-lvl, below-space: heading-below)
+      render-heading(blk.level, blk.text, outline-level: out-lvl, below-space: heading-below, link-blk: blk)
     } else if blk.type == "richtext" {
       if blk.typst_markup != none and blk.typst_markup.trim() != "" {
-        eval-richtext(blk.typst_markup)
+        eval-richtext(blk.typst_markup, link-blk: blk)
         parbreak()
       }
     } else if blk.type == "callout" {
@@ -1695,7 +1707,11 @@
       )
       maybe-place-bottom(blk, pub-box, can-float)
     }
-    cms-link-block(blk, rendered)
+    if blk.type in ("heading", "richtext") {
+      rendered
+    } else {
+      cms-link-block(blk, rendered)
+    }
   }
 }
 
@@ -2086,10 +2102,11 @@
         above-space: 1.8em,
         h1-below: 6pt,
         below-space: 0.65em,
+        link-blk: blk,
       )
     } else if blk.type == "richtext" {
       if blk.typst_markup != none and blk.typst_markup.trim() != "" {
-        eval-richtext(blk.typst_markup)
+        eval-richtext(blk.typst_markup, link-blk: blk)
         parbreak()
       }
     } else if blk.type == "callout" {
@@ -2184,7 +2201,11 @@
         two-columns: false,
       )
     }
-    cms-link-block(blk, rendered)
+    if blk.type in ("heading", "richtext") {
+      rendered
+    } else {
+      cms-link-block(blk, rendered)
+    }
   }
 }
 
