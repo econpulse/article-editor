@@ -15,6 +15,23 @@
   const tableDbMeta = {};
   const pendingTableResolves = {};
   let tableResolveReqSeq = 0;
+  let copiedRangeBindings = null;
+  let copiedSingleBinding = null;
+
+  function cloneCellBinding(b) {
+    if (!b || typeof b !== "object" || !b.ticker) return null;
+    return {
+      ticker: String(b.ticker),
+      decimals: b.decimals != null ? Number(b.decimals) : 2,
+      prefix: b.prefix != null ? String(b.prefix) : "",
+      suffix: b.suffix != null ? String(b.suffix) : "",
+      thousands_sep: b.thousands_sep !== false,
+    };
+  }
+
+  function normalizeClipboardTsvText(txt) {
+    return String(txt || "").replace(/\r\n/g, "\n").replace(/\r/g, "\n").trim();
+  }
 
   function requestResolveTableCells(blk, markDirtyOnResolve, onDone) {
     if (!blk || !blk.cell_bindings || typeof blk.cell_bindings !== "object") return;
@@ -1078,6 +1095,26 @@
     dbUnbindBtn.title = "DB-Verknüpfung der aktiven Zelle entfernen";
     dbUnbindBtn.disabled = true;
 
+    const dbCopyBtn = document.createElement("button");
+    dbCopyBtn.type = "button";
+    dbCopyBtn.className = "btn-lukb btn-lukb-ghost btn-lukb-sm";
+    dbCopyBtn.textContent = "Bindung kopieren";
+    dbCopyBtn.title = "DB-Bindung (Ticker & Format) der aktiven Zelle kopieren";
+    dbCopyBtn.disabled = true;
+
+    const dbPasteBtn = document.createElement("button");
+    dbPasteBtn.type = "button";
+    dbPasteBtn.className = "btn-lukb btn-lukb-ghost btn-lukb-sm";
+    dbPasteBtn.textContent = "Bindung einfügen";
+    dbPasteBtn.title = "Kopierte DB-Bindung auf aktive Zelle oder markierten Bereich übertragen";
+    dbPasteBtn.disabled = !copiedSingleBinding;
+
+    const dbFormatRangeBtn = document.createElement("button");
+    dbFormatRangeBtn.type = "button";
+    dbFormatRangeBtn.className = "btn-lukb btn-lukb-ghost btn-lukb-sm";
+    dbFormatRangeBtn.textContent = "Format → Auswahl";
+    dbFormatRangeBtn.title = "Zahlenformat (Vor/Nach/Dezimal/Tsd.) auf alle DB-Zellen in der Auswahl übertragen";
+
     const dbRefreshBtn = document.createElement("button");
     dbRefreshBtn.type = "button";
     dbRefreshBtn.className = "btn-lukb btn-lukb-ghost btn-lukb-sm";
@@ -1101,6 +1138,7 @@
     }
 
     function syncDbBarForCell(rIdx, col) {
+      dbPasteBtn.disabled = !copiedSingleBinding;
       if (typeof rIdx !== "number" || !col) {
         dbCellPill.textContent = "Zelle wählen";
         dbTickerInp.value = "";
@@ -1110,6 +1148,7 @@
         dbThousandsChk.checked = true;
         dbBindBtn.textContent = "Binden";
         dbUnbindBtn.disabled = true;
+        dbCopyBtn.disabled = true;
         return;
       }
       const key = rIdx + ":" + col.field;
@@ -1123,6 +1162,7 @@
         dbThousandsChk.checked = b.thousands_sep !== false;
         dbBindBtn.textContent = "Aktualisieren";
         dbUnbindBtn.disabled = false;
+        dbCopyBtn.disabled = false;
       } else {
         dbTickerInp.value = "";
         dbPrefixInp.value = "";
@@ -1131,7 +1171,84 @@
         dbThousandsChk.checked = true;
         dbBindBtn.textContent = "Binden";
         dbUnbindBtn.disabled = true;
+        dbCopyBtn.disabled = true;
       }
+    }
+
+    function copyBindingFromCell(rIdx, colField) {
+      if (!blk.cell_bindings) return false;
+      const b = blk.cell_bindings[rIdx + ":" + colField];
+      const cloned = cloneCellBinding(b);
+      if (!cloned) return false;
+      copiedSingleBinding = cloned;
+      dbPasteBtn.disabled = false;
+      return true;
+    }
+
+    function applyBindingToTargetCells(bindingObj, fallbackRowIdx, fallbackColIdx) {
+      const cloned = cloneCellBinding(bindingObj);
+      if (!cloned) return false;
+      const active = tableEditorState.active;
+      const range = active && active.blockId === blk.id ? active.range : null;
+      const targets = [];
+      if (range && range.maxRow >= range.minRow && range.maxCol >= range.minCol) {
+        for (let r = Math.max(0, range.minRow); r <= Math.min(blk.rows.length - 1, range.maxRow); r++) {
+          for (let c = Math.max(0, range.minCol); c <= Math.min(blk.columns.length - 1, range.maxCol); c++) {
+            targets.push({ r: r, col: blk.columns[c] });
+          }
+        }
+      } else if (typeof fallbackRowIdx === "number" && typeof fallbackColIdx === "number") {
+        if (fallbackRowIdx >= 0 && fallbackRowIdx < blk.rows.length && fallbackColIdx >= 0 && fallbackColIdx < blk.columns.length) {
+          targets.push({ r: fallbackRowIdx, col: blk.columns[fallbackColIdx] });
+        }
+      } else {
+        const t = getActiveTargetCell();
+        if (t) targets.push({ r: t.rowIdx, col: t.col });
+      }
+      if (!targets.length) return false;
+      targets.forEach(function (t) {
+        blk.cell_bindings[t.r + ":" + t.col.field] = cloneCellBinding(cloned);
+      });
+      if (targets.length === 1) {
+        syncDbBarForCell(targets[0].r, targets[0].col);
+      }
+      markDirty();
+      renderGrid();
+      requestResolveTableCells(blk, true);
+      return true;
+    }
+
+    function applyBarFormatToSelection() {
+      const active = tableEditorState.active;
+      const range = active && active.blockId === blk.id ? active.range : null;
+      if (!range || !blk.cell_bindings) return false;
+      let dec = parseInt(dbDecInp.value, 10);
+      if (isNaN(dec)) dec = 2;
+      dec = Math.max(0, Math.min(8, dec));
+      const pfx = dbPrefixInp.value != null ? String(dbPrefixInp.value) : "";
+      const sfx = dbSuffixInp.value != null ? String(dbSuffixInp.value) : "";
+      const tsp = !!dbThousandsChk.checked;
+      let updated = 0;
+      for (let r = Math.max(0, range.minRow); r <= Math.min(blk.rows.length - 1, range.maxRow); r++) {
+        for (let c = Math.max(0, range.minCol); c <= Math.min(blk.columns.length - 1, range.maxCol); c++) {
+          const key = r + ":" + blk.columns[c].field;
+          const b = blk.cell_bindings[key];
+          if (b) {
+            b.decimals = dec;
+            b.prefix = pfx;
+            b.suffix = sfx;
+            b.thousands_sep = tsp;
+            updated++;
+          }
+        }
+      }
+      if (updated > 0) {
+        markDirty();
+        renderGrid();
+        requestResolveTableCells(blk, true);
+        return true;
+      }
+      return false;
     }
 
     function applyDbBindingFromBar() {
@@ -1204,6 +1321,30 @@
       requestResolveTableCells(blk, true);
     });
 
+    dbCopyBtn.addEventListener("click", function () {
+      const target = getActiveTargetCell();
+      if (!target) return;
+      if (copyBindingFromCell(target.rowIdx, target.col.field)) {
+        const prev = dbCopyBtn.textContent;
+        dbCopyBtn.textContent = "✓ Kopiert";
+        setTimeout(function () { dbCopyBtn.textContent = prev; }, 1100);
+      }
+    });
+
+    dbPasteBtn.addEventListener("click", function () {
+      if (!copiedSingleBinding) return;
+      const target = getActiveTargetCell();
+      applyBindingToTargetCells(
+        copiedSingleBinding,
+        target ? target.rowIdx : undefined,
+        target ? blk.columns.indexOf(target.col) : undefined
+      );
+    });
+
+    dbFormatRangeBtn.addEventListener("click", function () {
+      applyBarFormatToSelection();
+    });
+
     dbBar.appendChild(dbLabel);
     dbBar.appendChild(dbCellPill);
     dbBar.appendChild(dbTickerInp);
@@ -1213,6 +1354,9 @@
     dbBar.appendChild(dbThousandsLbl);
     dbBar.appendChild(dbBindBtn);
     dbBar.appendChild(dbUnbindBtn);
+    dbBar.appendChild(dbCopyBtn);
+    dbBar.appendChild(dbPasteBtn);
+    dbBar.appendChild(dbFormatRangeBtn);
     dbBar.appendChild(dbRefreshBtn);
     container.appendChild(dbBar);
 
@@ -1384,11 +1528,39 @@
       }, 1500);
     }
 
+    function captureRangeBindingsForClipboard(range, tsv) {
+      if (!range) return;
+      const items = [];
+      for (let r = range.minRow; r <= range.maxRow && r < blk.rows.length; r++) {
+        for (let c = range.minCol; c <= range.maxCol && c < blk.columns.length; c++) {
+          const field = blk.columns[c].field;
+          const b = blk.cell_bindings ? blk.cell_bindings[r + ":" + field] : null;
+          const cloned = cloneCellBinding(b);
+          if (cloned) {
+            items.push({ rOffset: r - range.minRow, cOffset: c - range.minCol, binding: cloned });
+          }
+        }
+      }
+      const rowsSpan = range.maxRow - range.minRow + 1;
+      const colsSpan = range.maxCol - range.minCol + 1;
+      copiedRangeBindings = {
+        tsvNorm: normalizeClipboardTsvText(tsv),
+        rows: rowsSpan,
+        cols: colsSpan,
+        items: items,
+      };
+      if (rowsSpan === 1 && colsSpan === 1 && items.length === 1) {
+        copiedSingleBinding = cloneCellBinding(items[0].binding);
+        dbPasteBtn.disabled = false;
+      }
+    }
+
     function copySelectedRange() {
       const active = tableEditorState.active;
       if (!active || active.blockId !== blk.id || !active.range) return;
       const tsv = getTableRangeTsv(blk, active.range);
       const html = getTableRangeHtml(blk, active.range);
+      captureRangeBindingsForClipboard(active.range, tsv);
       writeTableSelectionToClipboard(tsv, html, function (ok) {
         if (ok) {
           flashCopiedButtonFeedback();
@@ -1402,14 +1574,20 @@
       if (!active || active.blockId !== blk.id || !active.range) return;
       const range = active.range;
       let changed = false;
+      let bindingRemoved = false;
       for (let r = range.minRow; r <= range.maxRow && r < blk.rows.length; r++) {
         for (let c = range.minCol; c <= range.maxCol && c < blk.columns.length; c++) {
           const field = blk.columns[c].field;
+          if (blk.cell_bindings && blk.cell_bindings[r + ":" + field]) {
+            delete blk.cell_bindings[r + ":" + field];
+            bindingRemoved = true;
+            changed = true;
+          }
           if (blk.rows[r][field] !== "") {
             blk.rows[r][field] = "";
             changed = true;
           }
-          if (tblRef) {
+          if (tblRef && !bindingRemoved) {
             const td = tblRef.querySelector('td[data-row-idx="' + r + '"][data-col-idx="' + c + '"]');
             if (td) {
               const cellEl = td.querySelector(".grid-cell-input");
@@ -1419,6 +1597,9 @@
             }
           }
         }
+      }
+      if (bindingRemoved) {
+        renderGrid();
       }
       if (changed) {
         markDirty();
@@ -1733,9 +1914,32 @@
       if (blk.columns.length !== prevColCount) {
         distributeEqualColumnWidths(blk.columns);
       }
+
+      let pastedAnyBinding = false;
+      if (
+        copiedRangeBindings &&
+        copiedRangeBindings.items.length > 0 &&
+        normalizeClipboardTsvText(clipText) === copiedRangeBindings.tsvNorm
+      ) {
+        if (!blk.cell_bindings || typeof blk.cell_bindings !== "object") {
+          blk.cell_bindings = {};
+        }
+        copiedRangeBindings.items.forEach(function (it) {
+          const r = startRowIdx + it.rOffset;
+          const c = startColIdx + it.cOffset;
+          if (r >= 0 && r < blk.rows.length && c >= 0 && c < blk.columns.length) {
+            blk.cell_bindings[r + ":" + blk.columns[c].field] = cloneCellBinding(it.binding);
+            pastedAnyBinding = true;
+          }
+        });
+      }
+
       resetTableSelectionForStructuralChange();
       renderGrid();
       markDirty();
+      if (pastedAnyBinding) {
+        requestResolveTableCells(blk, true);
+      }
     }
 
     function openTableCellContextMenu(clientX, clientY, rIdx, cIdx) {
@@ -1779,6 +1983,42 @@
 
       addMenuItem("📋", "Markierte Zellen kopieren", "Ctrl+C", false, copySelectedRange);
       addMenuItem("🧹", "Werte entfernen", "Entf", true, clearSelectedRangeValues);
+      const clickedCol = blk.columns[cIdx];
+      const clickedBinding =
+        clickedCol && blk.cell_bindings ? blk.cell_bindings[rIdx + ":" + clickedCol.field] : null;
+      if (clickedBinding || copiedSingleBinding) {
+        addDivider();
+        if (clickedBinding) {
+          addMenuItem("🔗", "DB-Bindung kopieren", "", false, function () {
+            copyBindingFromCell(rIdx, clickedCol.field);
+          });
+        }
+        if (copiedSingleBinding) {
+          addMenuItem("📥", "DB-Bindung einfügen", "", false, function () {
+            applyBindingToTargetCells(copiedSingleBinding, rIdx, cIdx);
+          });
+        }
+        if (clickedBinding && range && (range.maxRow > range.minRow || range.maxCol > range.minCol)) {
+          addMenuItem("🎨", "DB-Format auf Auswahl übertragen", "", false, function () {
+            const b = cloneCellBinding(clickedBinding);
+            if (!b) return;
+            for (let rr = Math.max(0, range.minRow); rr <= Math.min(blk.rows.length - 1, range.maxRow); rr++) {
+              for (let cc = Math.max(0, range.minCol); cc <= Math.min(blk.columns.length - 1, range.maxCol); cc++) {
+                const targetB = blk.cell_bindings[rr + ":" + blk.columns[cc].field];
+                if (targetB) {
+                  targetB.decimals = b.decimals;
+                  targetB.prefix = b.prefix;
+                  targetB.suffix = b.suffix;
+                  targetB.thousands_sep = b.thousands_sep;
+                }
+              }
+            }
+            markDirty();
+            renderGrid();
+            requestResolveTableCells(blk, true);
+          });
+        }
+      }
       if (mergeInfo.canMerge || mergeInfo.canUnmerge) {
         addDivider();
         if (mergeInfo.canMerge) {
@@ -2083,7 +2323,16 @@
           // Excel Multi-Zellen Copy-Paste Support (Single-Cell Paste fügt Plaintext ohne fremde Styles ein)
           cellInp.addEventListener("paste", function (e) {
             const clipText = (e.clipboardData || window.clipboardData).getData("text/plain");
-            if (!clipText || (clipText.indexOf("\t") === -1 && clipText.indexOf("\n") === -1 && clipText.indexOf("\r") === -1)) {
+            const matchesCopiedDbRange = !!(
+              copiedRangeBindings &&
+              copiedRangeBindings.items.length > 0 &&
+              clipText &&
+              normalizeClipboardTsvText(clipText) === copiedRangeBindings.tsvNorm
+            );
+            if (
+              !matchesCopiedDbRange &&
+              (!clipText || (clipText.indexOf("\t") === -1 && clipText.indexOf("\n") === -1 && clipText.indexOf("\r") === -1))
+            ) {
               e.preventDefault();
               e.stopPropagation();
               document.execCommand("insertText", false, clipText || "");
@@ -2201,8 +2450,10 @@
       }
       e.preventDefault();
       e.stopPropagation();
+      const tsv = getTableRangeTsv(blk, active.range);
+      captureRangeBindingsForClipboard(active.range, tsv);
       if (e.clipboardData) {
-        e.clipboardData.setData("text/plain", getTableRangeTsv(blk, active.range));
+        e.clipboardData.setData("text/plain", tsv);
         e.clipboardData.setData("text/html", getTableRangeHtml(blk, active.range));
       }
       flashCopiedButtonFeedback();
@@ -2217,15 +2468,17 @@
       }
       e.preventDefault();
       e.stopPropagation();
+      const tsv = getTableRangeTsv(blk, active.range);
+      captureRangeBindingsForClipboard(active.range, tsv);
       if (e.clipboardData) {
-        e.clipboardData.setData("text/plain", getTableRangeTsv(blk, active.range));
+        e.clipboardData.setData("text/plain", tsv);
         e.clipboardData.setData("text/html", getTableRangeHtml(blk, active.range));
       }
       clearSelectedRangeValues();
     });
 
     gridScroll.addEventListener("paste", function (e) {
-      if (isCellInputEl(e.target)) return;
+      if (isCellInputEl(e.target) && e.target.isContentEditable) return;
       const active = tableEditorState.active;
       if (!active || active.blockId !== blk.id || !active.range) return;
       const clipText = (e.clipboardData || window.clipboardData).getData("text/plain");
@@ -2233,7 +2486,24 @@
       e.preventDefault();
       e.stopPropagation();
 
-      if (clipText.indexOf("\t") === -1 && clipText.indexOf("\n") === -1 && clipText.indexOf("\r") === -1) {
+      const matchesCopiedDbRange = !!(
+        copiedRangeBindings &&
+        copiedRangeBindings.items.length > 0 &&
+        normalizeClipboardTsvText(clipText) === copiedRangeBindings.tsvNorm
+      );
+
+      if (matchesCopiedDbRange && copiedRangeBindings.rows === 1 && copiedRangeBindings.cols === 1) {
+        applyBindingToTargetCells(copiedRangeBindings.items[0].binding, active.range.minRow, active.range.minCol);
+        gridScroll.focus({ preventScroll: true });
+        return;
+      }
+
+      if (
+        !matchesCopiedDbRange &&
+        clipText.indexOf("\t") === -1 &&
+        clipText.indexOf("\n") === -1 &&
+        clipText.indexOf("\r") === -1
+      ) {
         const val = clipText.trim();
         let changed = false;
         for (let r = active.range.minRow; r <= active.range.maxRow && r < blk.rows.length; r++) {
