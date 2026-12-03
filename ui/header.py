@@ -105,6 +105,15 @@ def header_ui() -> ui.Tag:
                         title="Freigegebene Bilder & Charts aus der Mediathek suchen und einfügen",
                         onclick="if(window.Shiny&&window.Shiny.setInputValue){window.Shiny.setInputValue('lukb_open_media_library',{ts:Date.now()},{priority:'event'});}",
                     ),
+                    ui.tags.button(
+                        ui.span("📥", class_="lukb-menu-icon"),
+                        ui.span("Import docx/txt"),
+                        id="btn-open-import-doc",
+                        type="button",
+                        class_="lukb-dropdown-item",
+                        title="Word- (.docx) oder Plain-Text-Datei (.txt) als neues Dokument importieren",
+                        onclick="if(window.Shiny&&window.Shiny.setInputValue){window.Shiny.setInputValue('lukb_open_import_modal',{ts:Date.now()},{priority:'event'});}",
+                    ),
                     ui.tags.div(class_="lukb-dropdown-divider"),
                     ui.tags.button(
                         ui.span("🛡", class_="lukb-menu-icon"),
