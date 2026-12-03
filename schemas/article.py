@@ -583,6 +583,44 @@ class TableMerge(BaseModel):
     colspan: int = Field(default=1, ge=1, description="Anzahl verbundener Spalten")
 
 
+class TableCellBinding(BaseModel):
+    ticker: str = Field(min_length=1, description="Ticker in ts_db")
+    decimals: int = Field(default=2, ge=0, le=8, description="Anzahl Nachkommastellen")
+    prefix: str = Field(default="", description="Einheit / Text vor der Zahl")
+    suffix: str = Field(default="", description="Einheit / Text nach der Zahl")
+    thousands_sep: bool = Field(default=True, description="Tausendertrennzeichen (') verwenden")
+
+    @field_validator("ticker", mode="before")
+    @classmethod
+    def validate_binding_ticker(cls, v: Any) -> str:
+        return str(v or "").strip()
+
+    @field_validator("decimals", mode="before")
+    @classmethod
+    def validate_binding_decimals(cls, v: Any) -> int:
+        if v is None or v == "":
+            return 2
+        try:
+            d = int(float(v))
+        except (TypeError, ValueError):
+            return 2
+        return max(0, min(8, d))
+
+    @field_validator("prefix", "suffix", mode="before")
+    @classmethod
+    def validate_binding_affix(cls, v: Any) -> str:
+        return "" if v is None else str(v)
+
+    @field_validator("thousands_sep", mode="before")
+    @classmethod
+    def validate_binding_thousands_sep(cls, v: Any) -> bool:
+        if v is None or v == "":
+            return True
+        if isinstance(v, str):
+            return v.strip().lower() not in ("false", "0", "no", "off")
+        return bool(v)
+
+
 class TableBlock(MarginAnchorBlockBase):
     id: str = Field(default_factory=_new_block_id)
     type: Literal["table"] = "table"
@@ -621,6 +659,48 @@ class TableBlock(MarginAnchorBlockBase):
         default_factory=list,
         description="Verbundene Zellbereiche im Tabellen-Body",
     )
+    cell_bindings: dict[str, TableCellBinding] = Field(
+        default_factory=dict,
+        description="Datenbank-Ticker-Bindungen pro Zelle (Schlüssel: '<row_idx>:<col_field>')",
+    )
+
+    @field_validator("cell_bindings", mode="before")
+    @classmethod
+    def validate_cell_bindings_dict(cls, v: Any) -> dict[str, Any]:
+        if not isinstance(v, dict):
+            return {}
+        out: dict[str, Any] = {}
+        for k, b in v.items():
+            if not isinstance(k, str) or ":" not in k or not isinstance(b, (dict, TableCellBinding)):
+                continue
+            ticker = (b.ticker if isinstance(b, TableCellBinding) else b.get("ticker"))
+            if not str(ticker or "").strip():
+                continue
+            out[k] = b
+        return out
+
+    @model_validator(mode="after")
+    def normalize_table_cell_bindings(self) -> "TableBlock":
+        if not self.cell_bindings:
+            return self
+        row_count = len(self.rows)
+        valid_fields = {c.field for c in self.columns}
+        cleaned: dict[str, TableCellBinding] = {}
+        for k, b in self.cell_bindings.items():
+            if ":" not in k:
+                continue
+            row_str, col_field = k.split(":", 1)
+            try:
+                r_idx = int(row_str)
+            except ValueError:
+                continue
+            if r_idx < 0 or r_idx >= row_count or col_field not in valid_fields:
+                continue
+            if not b.ticker:
+                continue
+            cleaned[f"{r_idx}:{col_field}"] = b
+        self.cell_bindings = cleaned
+        return self
 
     @model_validator(mode="after")
     def normalize_table_merges(self) -> "TableBlock":

@@ -2365,6 +2365,109 @@ table.cms-grid-editor td.is-cell-selected.sel-right {
   box-shadow: inset 0 0 0 2px var(--lukb-cyan);
 }
 
+.table-db-toolbar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 6px 8px;
+  margin-bottom: 8px;
+  background: #F0F7FC;
+  border: 1px solid #CFE3F4;
+  border-radius: 6px;
+  font-size: 12px;
+}
+
+.table-db-toolbar-label {
+  font-weight: 600;
+  color: var(--lukb-navy);
+  white-space: nowrap;
+  margin-right: 2px;
+}
+
+.table-db-cell-pill {
+  font-size: 11px;
+  font-weight: 600;
+  color: #0369A1;
+  background: #E0F2FE;
+  border: 1px solid #BAE6FD;
+  border-radius: 4px;
+  padding: 2px 6px;
+  white-space: nowrap;
+}
+
+.table-db-toolbar .cms-input {
+  height: 27px;
+  padding: 3px 7px;
+  font-size: 12px;
+}
+
+.table-db-ticker-input {
+  width: 155px;
+  min-width: 120px;
+}
+
+.table-db-affix-input {
+  width: 82px;
+}
+
+.table-db-decimals-input {
+  width: 52px;
+  text-align: center;
+}
+
+.table-db-chk-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 11.5px;
+  color: var(--lukb-text);
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+table.cms-grid-editor td.is-db-bound {
+  position: relative;
+  background: #F0F9FF;
+}
+
+table.cms-grid-editor td.is-db-bound .grid-cell-input {
+  color: #003A66;
+  font-weight: 500;
+  padding-right: 26px;
+  cursor: pointer;
+}
+
+table.cms-grid-editor td.is-db-bound.is-db-na {
+  background: #FEF2F2;
+}
+
+table.cms-grid-editor td.is-db-bound.is-db-na .grid-cell-input {
+  color: #B91C1C;
+}
+
+.table-db-cell-badge {
+  position: absolute;
+  top: 2px;
+  right: 3px;
+  font-size: 9px;
+  font-weight: 700;
+  letter-spacing: 0.03em;
+  color: #0369A1;
+  background: #E0F2FE;
+  border: 1px solid #BAE6FD;
+  border-radius: 3px;
+  padding: 0 3px;
+  line-height: 1.3;
+  pointer-events: none;
+}
+
+table.cms-grid-editor td.is-db-bound.is-db-na .table-db-cell-badge {
+  color: #B91C1C;
+  background: #FEE2E2;
+  border-color: #FECACA;
+}
+
 /* ============================================================================
    Right Column: Live-Preview Pane (Typst SVG / PDF & Web HTML)
    ============================================================================ */

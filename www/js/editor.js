@@ -2658,6 +2658,13 @@
       renderTickerSuggestItems(msg.results);
     });
 
+    // 3a-ter. Aufgelöste DB-Tabellenzellen im Editor aktualisieren
+    window.Shiny.addCustomMessageHandler("lukb_table_cells_resolved", function (msg) {
+      if (typeof E.handleTableCellsResolved === "function") {
+        E.handleTableCellsResolved(msg);
+      }
+    });
+
     // 3b. Echtzeit-Synchronisation bei Änderungen durch Co-Autoren (ohne Fokus-Verlust!)
     window.Shiny.addCustomMessageHandler("lukb_remote_sync", function (msg) {
       if (!state.article || !msg.article || msg.article.id !== state.article.id) return;

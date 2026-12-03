@@ -49,6 +49,10 @@ from services.html_to_typst import (
     table_cell_html_to_typst,
 )
 from services.kpi_icons import get_kpi_tone_palette, render_kpi_icon_svg
+from services.table_data import (
+    publication_table_context,
+    resolve_blocks_table_bindings,
+)
 
 logger = logging.getLogger("lukb_cms.renderer")
 
@@ -437,6 +441,11 @@ def _prepare_common_article_payload(doc: ArticleDocument) -> dict[str, Any]:
     payload["metadata"]["lead_typst"] = escape_typst_text(doc.metadata.lead or "")
 
     raw_blocks = _reorder_blocks_for_anchors(payload.get("blocks", []))
+    raw_blocks = resolve_blocks_table_bindings(
+        raw_blocks,
+        doc_status=getattr(doc, "status", "draft"),
+        publication_date=raw_date,
+    )
     payload["blocks"] = raw_blocks
     zebra_counter = 0
     for idx, blk in enumerate(raw_blocks):
@@ -888,7 +897,7 @@ def render_publication_package(doc: ArticleDocument, *, strict_pdf: bool = True)
     Rendert PDF und Web-HTML für einen Publikationsauftrag unter Verwendung
     desselben Marktdatenstands für beide Ausgabeformate.
     """
-    with publication_timeseries_snapshot():
+    with publication_timeseries_snapshot(), publication_table_context():
         pdf_bytes: bytes | None = None
         try:
             pdf_bytes = render_pdf_bytes(doc)

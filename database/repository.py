@@ -1696,6 +1696,106 @@ def query_timeseries_data(
     return result
 
 
+def query_latest_timeseries_values(
+    tickers: list[str],
+    max_date: str | date | None = None,
+) -> dict[str, dict[str, Any]]:
+    """
+    Liest pro Ticker ausschließlich den letzten verfügbaren gültigen Wert aus `ts_db`.
+    Ist `max_date` gesetzt (z.B. Publikationsdatum bei publizierten Artikeln), wird der
+    letzte Wert mit `date <= max_date` zurückgegeben. Bei Entwürfen (`max_date=None`)
+    wird der tatsächlich jüngste Wert in `ts_db` geladen.
+    """
+    cleaned = [t.strip() for t in tickers if t and str(t).strip()]
+    if not cleaned:
+        return {}
+
+    upper_map = {t.upper(): t for t in cleaned}
+    max_dt = _coerce_to_date(max_date)
+    if max_dt is not None and max_dt < date(1753, 1, 1):
+        return {}
+
+    canonical_tickers: list[str] = []
+    all_resolved_via_catalog = False
+    catalog = _get_cached_ticker_catalog()
+    if catalog:
+        catalog_upper_to_exact = {it["_t_upper"]: it["ticker"] for it in catalog}
+        if all(u in catalog_upper_to_exact for u in upper_map):
+            canonical_tickers = [catalog_upper_to_exact[u] for u in upper_map]
+            all_resolved_via_catalog = True
+
+    result: dict[str, dict[str, Any]] = {}
+    with get_db_session() as session:
+        rn_col = (
+            func.row_number()
+            .over(
+                partition_by=TimeSeriesModel.ticker,
+                order_by=TimeSeriesModel.date.desc(),
+            )
+            .label("rn")
+        )
+        base_stmt = select(
+            TimeSeriesModel.ticker.label("ticker"),
+            TimeSeriesModel.date.label("date"),
+            TimeSeriesModel.name.label("name"),
+            TimeSeriesModel.value.label("value"),
+            rn_col,
+        ).where(TimeSeriesModel.value.is_not(None))
+
+        if all_resolved_via_catalog:
+            base_stmt = base_stmt.where(TimeSeriesModel.ticker.in_(canonical_tickers))
+        else:
+            base_stmt = base_stmt.where(func.upper(TimeSeriesModel.ticker).in_(list(upper_map.keys())))
+
+        if max_dt is not None:
+            base_stmt = base_stmt.where(TimeSeriesModel.date <= max_dt)
+
+        subq = base_stmt.subquery()
+        stmt = select(
+            subq.c.ticker,
+            subq.c.date,
+            subq.c.name,
+            subq.c.value,
+        ).where(subq.c.rn == 1)
+
+        try:
+            rows = session.execute(stmt).all()
+        except Exception as exc:
+            logger.warning(f"Latest-Wert-Abfrage fehlgeschlagen (max_date={max_dt}): {exc}")
+            return {}
+
+        for r in rows:
+            if not r.ticker or r.value is None:
+                continue
+            try:
+                fval = float(r.value)
+                if math.isnan(fval) or math.isinf(fval):
+                    continue
+            except (TypeError, ValueError):
+                continue
+
+            dt = _coerce_to_date(r.date)
+            if dt is None:
+                continue
+            if max_dt is not None and dt > max_dt:
+                continue
+
+            db_ticker = str(r.ticker).strip()
+            db_name = str(r.name or "").strip() or db_ticker
+            u_key = db_ticker.upper()
+            req_ticker = upper_map.get(u_key, db_ticker)
+            entry = {
+                "ticker": db_ticker,
+                "name": db_name,
+                "date": dt,
+                "value": fval,
+            }
+            result[req_ticker] = entry
+            result[u_key] = entry
+
+    return result
+
+
 def _seed_sample_timeseries() -> None:
     """Befüllt `ts_db` mit realistischen Beispiel-Zeitreihen, falls die Tabelle noch leer ist."""
     with get_db_session() as session:

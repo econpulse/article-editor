@@ -12,6 +12,94 @@
   function sanitizeRichTextHtml() { return E.sanitizeRichTextHtml.apply(this, arguments); }
   function uid() { return E.uid.apply(this, arguments); }
 
+  const tableDbMeta = {};
+  const pendingTableResolves = {};
+  let tableResolveReqSeq = 0;
+
+  function requestResolveTableCells(blk, markDirtyOnResolve, onDone) {
+    if (!blk || !blk.cell_bindings || typeof blk.cell_bindings !== "object") return;
+    const keys = Object.keys(blk.cell_bindings);
+    if (keys.length === 0) return;
+    if (!window.Shiny || !window.Shiny.setInputValue) return;
+    const reqId = ++tableResolveReqSeq;
+    pendingTableResolves[reqId] = {
+      blk: blk,
+      markDirtyOnResolve: !!markDirtyOnResolve,
+      onDone: typeof onDone === "function" ? onDone : null,
+    };
+    const art = E.state && E.state.article ? E.state.article : null;
+    window.Shiny.setInputValue(
+      "lukb_resolve_table_cells",
+      {
+        request_id: reqId,
+        block_id: blk.id || "",
+        doc_status: art ? (art.status || "draft") : "draft",
+        publication_date: art && art.metadata ? (art.metadata.publication_date || "") : "",
+        bindings: blk.cell_bindings,
+        ts: Date.now(),
+      },
+      { priority: "event" }
+    );
+  }
+
+  function handleTableCellsResolved(msg) {
+    if (!msg || typeof msg !== "object") return;
+    const reqId = msg.request_id;
+    const pending = reqId && pendingTableResolves[reqId] ? pendingTableResolves[reqId] : null;
+    if (reqId) delete pendingTableResolves[reqId];
+    const blk = pending ? pending.blk : null;
+    if (!blk || !Array.isArray(blk.rows)) return;
+    const results = msg.results && typeof msg.results === "object" ? msg.results : {};
+    const metaMap = (tableDbMeta[blk.id] = tableDbMeta[blk.id] || {});
+    let changed = false;
+
+    Object.keys(results).forEach(function (key) {
+      const colonIdx = key.indexOf(":");
+      if (colonIdx <= 0) return;
+      const rIdx = parseInt(key.slice(0, colonIdx), 10);
+      const colField = key.slice(colonIdx + 1);
+      if (isNaN(rIdx) || rIdx < 0 || rIdx >= blk.rows.length || !colField) return;
+      const res = results[key];
+      if (!res || typeof res !== "object") return;
+      metaMap[key] = {
+        found: !!res.found,
+        date: res.date || null,
+        name: res.name || "",
+      };
+      const formatted = res.formatted != null ? String(res.formatted) : "#NA";
+      if (blk.rows[rIdx][colField] !== formatted) {
+        blk.rows[rIdx][colField] = formatted;
+        changed = true;
+      }
+      if (blk._tableEl) {
+        const colIdx = Array.isArray(blk.columns)
+          ? blk.columns.findIndex(function (c) { return c.field === colField; })
+          : -1;
+        if (colIdx >= 0) {
+          const td = blk._tableEl.querySelector('td[data-row-idx="' + rIdx + '"][data-col-idx="' + colIdx + '"]');
+          if (td) {
+            td.classList.toggle("is-db-na", formatted.trim() === "#NA");
+            const binding = blk.cell_bindings && blk.cell_bindings[key];
+            if (binding) {
+              td.title = "DB-Ticker: " + binding.ticker + (res.date ? " (Stand: " + res.date + ")" : " (kein Wert)");
+            }
+            const cellEl = td.querySelector(".grid-cell-input");
+            if (cellEl) {
+              cellEl.innerHTML = normalizeTableCellForEditor(formatted);
+            }
+          }
+        }
+      }
+    });
+
+    if (changed && pending && pending.markDirtyOnResolve) {
+      markDirty();
+    }
+    if (pending && pending.onDone) {
+      pending.onDone(results);
+    }
+  }
+
   const TABLE_CELL_HTML_TAG_RE = /<\/?(?:b|strong|i|em|u|sub|sup|a|br|p|div|span)\b/i;
 
   function sanitizeTableCellHtml(htmlStr) {
@@ -924,6 +1012,210 @@
     formatBar.appendChild(fmtHint);
     container.appendChild(formatBar);
 
+    if (!blk.cell_bindings || typeof blk.cell_bindings !== "object") {
+      blk.cell_bindings = {};
+    }
+
+    // DB-Zellen-Bindungsleiste (Marktdaten aus ts_db)
+    const dbBar = document.createElement("div");
+    dbBar.className = "table-db-toolbar";
+
+    const dbLabel = document.createElement("span");
+    dbLabel.className = "table-db-toolbar-label";
+    dbLabel.textContent = "DB-Wert:";
+
+    const dbCellPill = document.createElement("span");
+    dbCellPill.className = "table-db-cell-pill";
+    dbCellPill.textContent = "Zelle wählen";
+
+    const dbTickerInp = document.createElement("input");
+    dbTickerInp.type = "text";
+    dbTickerInp.className = "cms-input table-db-ticker-input";
+    dbTickerInp.placeholder = "Ticker (ts_db)…";
+    dbTickerInp.title = "Ticker aus ts_db suchen oder eingeben";
+
+    const dbPrefixInp = document.createElement("input");
+    dbPrefixInp.type = "text";
+    dbPrefixInp.className = "cms-input table-db-affix-input";
+    dbPrefixInp.placeholder = "Vor (CHF )";
+    dbPrefixInp.title = "Einheit / Text vor der Zahl";
+
+    const dbSuffixInp = document.createElement("input");
+    dbSuffixInp.type = "text";
+    dbSuffixInp.className = "cms-input table-db-affix-input";
+    dbSuffixInp.placeholder = "Nach ( %)";
+    dbSuffixInp.title = "Einheit / Text nach der Zahl";
+
+    const dbDecInp = document.createElement("input");
+    dbDecInp.type = "number";
+    dbDecInp.className = "cms-input table-db-decimals-input";
+    dbDecInp.min = "0";
+    dbDecInp.max = "8";
+    dbDecInp.value = "2";
+    dbDecInp.title = "Nachkommastellen";
+
+    const dbThousandsLbl = document.createElement("label");
+    dbThousandsLbl.className = "table-db-chk-label";
+    dbThousandsLbl.title = "Tausendertrennzeichen (') verwenden";
+    const dbThousandsChk = document.createElement("input");
+    dbThousandsChk.type = "checkbox";
+    dbThousandsChk.checked = true;
+    const dbThousandsTxt = document.createElement("span");
+    dbThousandsTxt.textContent = "Tsd. (')";
+    dbThousandsLbl.appendChild(dbThousandsChk);
+    dbThousandsLbl.appendChild(dbThousandsTxt);
+
+    const dbBindBtn = document.createElement("button");
+    dbBindBtn.type = "button";
+    dbBindBtn.className = "btn-lukb btn-lukb-ghost btn-lukb-sm";
+    dbBindBtn.textContent = "Binden";
+    dbBindBtn.title = "Aktive Zelle mit Ticker verknüpfen";
+
+    const dbUnbindBtn = document.createElement("button");
+    dbUnbindBtn.type = "button";
+    dbUnbindBtn.className = "btn-lukb btn-lukb-ghost btn-lukb-sm";
+    dbUnbindBtn.textContent = "Lösen";
+    dbUnbindBtn.title = "DB-Verknüpfung der aktiven Zelle entfernen";
+    dbUnbindBtn.disabled = true;
+
+    const dbRefreshBtn = document.createElement("button");
+    dbRefreshBtn.type = "button";
+    dbRefreshBtn.className = "btn-lukb btn-lukb-ghost btn-lukb-sm";
+    dbRefreshBtn.textContent = "↻ DB-Werte";
+    dbRefreshBtn.title = "Alle DB-verknüpften Zellen dieser Tabelle aktualisieren";
+    dbRefreshBtn.style.marginLeft = "auto";
+
+    function getActiveTargetCell() {
+      if (focusedCellCtx && typeof focusedCellCtx.rowIdx === "number" && focusedCellCtx.col) {
+        return { rowIdx: focusedCellCtx.rowIdx, col: focusedCellCtx.col };
+      }
+      const active = tableEditorState.active;
+      if (active && active.blockId === blk.id && active.anchor) {
+        const r = active.anchor.row;
+        const c = active.anchor.col;
+        if (r >= 0 && r < blk.rows.length && c >= 0 && c < blk.columns.length) {
+          return { rowIdx: r, col: blk.columns[c] };
+        }
+      }
+      return null;
+    }
+
+    function syncDbBarForCell(rIdx, col) {
+      if (typeof rIdx !== "number" || !col) {
+        dbCellPill.textContent = "Zelle wählen";
+        dbTickerInp.value = "";
+        dbPrefixInp.value = "";
+        dbSuffixInp.value = "";
+        dbDecInp.value = "2";
+        dbThousandsChk.checked = true;
+        dbBindBtn.textContent = "Binden";
+        dbUnbindBtn.disabled = true;
+        return;
+      }
+      const key = rIdx + ":" + col.field;
+      const b = blk.cell_bindings ? blk.cell_bindings[key] : null;
+      dbCellPill.textContent = "Z" + (rIdx + 1) + " · " + (col.title || col.field);
+      if (b) {
+        dbTickerInp.value = b.ticker || "";
+        dbPrefixInp.value = b.prefix != null ? String(b.prefix) : "";
+        dbSuffixInp.value = b.suffix != null ? String(b.suffix) : "";
+        dbDecInp.value = String(b.decimals != null ? b.decimals : 2);
+        dbThousandsChk.checked = b.thousands_sep !== false;
+        dbBindBtn.textContent = "Aktualisieren";
+        dbUnbindBtn.disabled = false;
+      } else {
+        dbTickerInp.value = "";
+        dbPrefixInp.value = "";
+        dbSuffixInp.value = "";
+        dbDecInp.value = "2";
+        dbThousandsChk.checked = true;
+        dbBindBtn.textContent = "Binden";
+        dbUnbindBtn.disabled = true;
+      }
+    }
+
+    function applyDbBindingFromBar() {
+      const target = getActiveTargetCell();
+      if (!target) return;
+      const ticker = String(dbTickerInp.value || "").trim();
+      if (!ticker) {
+        dbTickerInp.focus();
+        return;
+      }
+      let dec = parseInt(dbDecInp.value, 10);
+      if (isNaN(dec)) dec = 2;
+      dec = Math.max(0, Math.min(8, dec));
+      const key = target.rowIdx + ":" + target.col.field;
+      blk.cell_bindings[key] = {
+        ticker: ticker,
+        decimals: dec,
+        prefix: dbPrefixInp.value != null ? String(dbPrefixInp.value) : "",
+        suffix: dbSuffixInp.value != null ? String(dbSuffixInp.value) : "",
+        thousands_sep: !!dbThousandsChk.checked,
+      };
+      syncDbBarForCell(target.rowIdx, target.col);
+      markDirty();
+      renderGrid();
+      requestResolveTableCells(blk, true);
+    }
+
+    if (typeof E.attachTickerAutocomplete === "function") {
+      E.attachTickerAutocomplete(dbTickerInp, function (item) {
+        dbTickerInp.value = item.ticker;
+        applyDbBindingFromBar();
+      });
+    }
+
+    dbTickerInp.addEventListener("keydown", function (e) {
+      if (e.key === "Enter" && (!E.tickerSuggest || !E.tickerSuggest.popoverEl || E.tickerSuggest.popoverEl.style.display === "none")) {
+        e.preventDefault();
+        applyDbBindingFromBar();
+      }
+    });
+
+    [dbPrefixInp, dbSuffixInp, dbDecInp, dbThousandsChk].forEach(function (inp) {
+      inp.addEventListener("change", function () {
+        const target = getActiveTargetCell();
+        if (!target) return;
+        const key = target.rowIdx + ":" + target.col.field;
+        if (blk.cell_bindings && blk.cell_bindings[key]) {
+          applyDbBindingFromBar();
+        }
+      });
+    });
+
+    dbBindBtn.addEventListener("click", function () {
+      applyDbBindingFromBar();
+    });
+
+    dbUnbindBtn.addEventListener("click", function () {
+      const target = getActiveTargetCell();
+      if (!target || !blk.cell_bindings) return;
+      const key = target.rowIdx + ":" + target.col.field;
+      if (blk.cell_bindings[key]) {
+        delete blk.cell_bindings[key];
+        syncDbBarForCell(target.rowIdx, target.col);
+        markDirty();
+        renderGrid();
+      }
+    });
+
+    dbRefreshBtn.addEventListener("click", function () {
+      requestResolveTableCells(blk, true);
+    });
+
+    dbBar.appendChild(dbLabel);
+    dbBar.appendChild(dbCellPill);
+    dbBar.appendChild(dbTickerInp);
+    dbBar.appendChild(dbPrefixInp);
+    dbBar.appendChild(dbSuffixInp);
+    dbBar.appendChild(dbDecInp);
+    dbBar.appendChild(dbThousandsLbl);
+    dbBar.appendChild(dbBindBtn);
+    dbBar.appendChild(dbUnbindBtn);
+    dbBar.appendChild(dbRefreshBtn);
+    container.appendChild(dbBar);
+
     // Zeile 4: Interaktives Daten-Grid
     const gridScroll = document.createElement("div");
     gridScroll.className = "table-editor-scroll";
@@ -1271,6 +1563,53 @@
       }).filter(Boolean);
     }
 
+    function adjustBindingsOnRowInsert(insertIdx) {
+      if (!blk.cell_bindings || typeof blk.cell_bindings !== "object") return;
+      const next = {};
+      Object.keys(blk.cell_bindings).forEach(function (k) {
+        const idx = k.indexOf(":");
+        if (idx <= 0) return;
+        const r = parseInt(k.slice(0, idx), 10);
+        const field = k.slice(idx + 1);
+        if (isNaN(r) || !field) return;
+        const nr = r >= insertIdx ? r + 1 : r;
+        next[nr + ":" + field] = blk.cell_bindings[k];
+      });
+      blk.cell_bindings = next;
+    }
+
+    function adjustBindingsOnRowsDelete(from, to) {
+      if (!blk.cell_bindings || typeof blk.cell_bindings !== "object") return;
+      const count = to - from + 1;
+      const next = {};
+      Object.keys(blk.cell_bindings).forEach(function (k) {
+        const idx = k.indexOf(":");
+        if (idx <= 0) return;
+        const r = parseInt(k.slice(0, idx), 10);
+        const field = k.slice(idx + 1);
+        if (isNaN(r) || !field) return;
+        if (r >= from && r <= to) return;
+        const nr = r > to ? r - count : r;
+        next[nr + ":" + field] = blk.cell_bindings[k];
+      });
+      blk.cell_bindings = next;
+    }
+
+    function adjustBindingsOnColsDelete(removedCols) {
+      if (!blk.cell_bindings || typeof blk.cell_bindings !== "object") return;
+      const removedFields = new Set(removedCols.map(function (c) { return c.field; }));
+      const next = {};
+      Object.keys(blk.cell_bindings).forEach(function (k) {
+        const idx = k.indexOf(":");
+        if (idx <= 0) return;
+        const field = k.slice(idx + 1);
+        if (!removedFields.has(field)) {
+          next[k] = blk.cell_bindings[k];
+        }
+      });
+      blk.cell_bindings = next;
+    }
+
     function insertRowAt(insertIdx) {
       const newRow = {};
       blk.columns.forEach(function (c) {
@@ -1278,6 +1617,7 @@
       });
       blk.rows.splice(insertIdx, 0, newRow);
       adjustMergesOnRowInsert(insertIdx);
+      adjustBindingsOnRowInsert(insertIdx);
       resetTableSelectionForStructuralChange();
       renderGrid();
       markDirty();
@@ -1317,6 +1657,7 @@
         });
       });
       adjustMergesOnColsDelete(from, to);
+      adjustBindingsOnColsDelete(removedCols);
       distributeEqualColumnWidths(blk.columns);
       resetTableSelectionForStructuralChange();
       renderGrid();
@@ -1333,6 +1674,7 @@
       if (to < from) return;
       blk.rows.splice(from, to - from + 1);
       adjustMergesOnRowsDelete(from, to);
+      adjustBindingsOnRowsDelete(from, to);
       resetTableSelectionForStructuralChange();
       renderGrid();
       markDirty();
@@ -1504,6 +1846,7 @@
       const tbl = document.createElement("table");
       tbl.className = "cms-grid-editor";
       tblRef = tbl;
+      blk._tableEl = tbl;
 
       if (!Array.isArray(blk.columns) || blk.columns.length === 0) {
         blk.columns = [{ field: "col_1", title: "Spalte 1", align: "left", width: 100 }];
@@ -1669,13 +2012,26 @@
             td.classList.add("is-merged-cell");
           }
 
+          const cellKey = rIdx + ":" + col.field;
+          const binding = blk.cell_bindings && blk.cell_bindings[cellKey] ? blk.cell_bindings[cellKey] : null;
+          const metaInfo = tableDbMeta[blk.id] && tableDbMeta[blk.id][cellKey] ? tableDbMeta[blk.id][cellKey] : null;
+
           const cellInp = document.createElement("div");
           cellInp.className = "grid-cell-input";
-          cellInp.contentEditable = "true";
+          cellInp.contentEditable = binding ? "false" : "true";
+          if (binding) {
+            cellInp.tabIndex = 0;
+            td.classList.add("is-db-bound");
+            if (String(rowObj[col.field] || "").trim() === "#NA") {
+              td.classList.add("is-db-na");
+            }
+            td.title = "DB-Ticker: " + binding.ticker + (metaInfo && metaInfo.date ? " (Stand: " + metaInfo.date + ")" : "");
+          }
           cellInp.style.textAlign = col.align || "left";
           cellInp.innerHTML = normalizeTableCellForEditor(rowObj[col.field]);
 
           const commitCell = function (rawHtml) {
+            if (binding) return;
             const nextVal = sanitizeTableCellHtml(rawHtml !== undefined ? rawHtml : cellInp.innerHTML);
             if (rowObj[col.field] !== nextVal) {
               rowObj[col.field] = nextVal;
@@ -1697,9 +2053,12 @@
             const isMouseDragFocus = !!(tableEditorState.drag && tableEditorState.drag.active);
             if (!isMouseDragFocus) {
               active.anchor = { row: rIdx, col: cIdx };
-              selectAllCellContent(cellInp);
+              if (!binding) {
+                selectAllCellContent(cellInp);
+              }
             }
             focusedCellCtx = {
+              rowIdx: rIdx,
               cellEl: cellInp,
               rowObj: rowObj,
               col: col,
@@ -1707,6 +2066,7 @@
                 commitCell(updatedHtml);
               },
             };
+            syncDbBarForCell(rIdx, col);
           });
 
           cellInp.addEventListener("click", function (e) {
@@ -1736,6 +2096,12 @@
           });
 
           td.appendChild(cellInp);
+          if (binding) {
+            const dbBadge = document.createElement("span");
+            dbBadge.className = "table-db-cell-badge";
+            dbBadge.textContent = "DB";
+            td.appendChild(dbBadge);
+          }
           tr.appendChild(td);
         });
 
@@ -1962,6 +2328,9 @@
 
     renderGrid();
     container.appendChild(gridScroll);
+    if (blk.cell_bindings && Object.keys(blk.cell_bindings).length > 0) {
+      requestResolveTableCells(blk, false);
+    }
 
     // Zeile 5: Quellenangabe
     const srcWrap = document.createElement("div");
@@ -1990,6 +2359,7 @@
     formatTsvCell: formatTsvCell,
     getTableRangeHtml: getTableRangeHtml,
     getTableRangeTsv: getTableRangeTsv,
+    handleTableCellsResolved: handleTableCellsResolved,
     isTableCellInRange: isTableCellInRange,
     normalizeTableCellRange: normalizeTableCellRange,
     parseClipboardTsv: parseClipboardTsv,
