@@ -18,10 +18,33 @@
   let copiedRangeBindings = null;
   let copiedSingleBinding = null;
 
+  const DB_METRIC_OPTIONS = [
+    { value: "latest", label: "Wert (Letzter)" },
+    { value: "ytd_pct", label: "YTD (%)" },
+    { value: "mtd_pct", label: "MTD (%)" },
+    { value: "qtd_pct", label: "QTD (%)" },
+    { value: "1m_pct", label: "1M (%)" },
+    { value: "3m_pct", label: "3M (%)" },
+    { value: "1y_pct", label: "1J (%)" },
+    { value: "52w_high", label: "52W Hoch" },
+    { value: "52w_low", label: "52W Tief" },
+    { value: "ma_50", label: "MA 50" },
+    { value: "ma_200", label: "MA 200" },
+  ];
+
+  function getDbMetricLabel(metricId) {
+    const m = String(metricId || "latest").trim().toLowerCase();
+    for (let i = 0; i < DB_METRIC_OPTIONS.length; i++) {
+      if (DB_METRIC_OPTIONS[i].value === m) return DB_METRIC_OPTIONS[i].label;
+    }
+    return "Wert (Letzter)";
+  }
+
   function cloneCellBinding(b) {
     if (!b || typeof b !== "object" || !b.ticker) return null;
     return {
       ticker: String(b.ticker),
+      metric: b.metric ? String(b.metric) : "latest",
       decimals: b.decimals != null ? Number(b.decimals) : 2,
       prefix: b.prefix != null ? String(b.prefix) : "",
       suffix: b.suffix != null ? String(b.suffix) : "",
@@ -98,7 +121,7 @@
             td.classList.toggle("is-db-na", formatted.trim() === "#NA");
             const binding = blk.cell_bindings && blk.cell_bindings[key];
             if (binding) {
-              td.title = "DB-Ticker: " + binding.ticker + (res.date ? " (Stand: " + res.date + ")" : " (kein Wert)");
+              td.title = "DB-Ticker: " + binding.ticker + " · " + getDbMetricLabel(binding.metric) + (res.date ? " (Stand: " + res.date + ")" : " (kein Wert)");
             }
             const cellEl = td.querySelector(".grid-cell-input");
             if (cellEl) {
@@ -1051,6 +1074,16 @@
     dbTickerInp.placeholder = "Ticker (ts_db)…";
     dbTickerInp.title = "Ticker aus ts_db suchen oder eingeben";
 
+    const dbMetricSel = document.createElement("select");
+    dbMetricSel.className = "cms-input table-db-metric-select";
+    dbMetricSel.title = "Kennzahl / Berechnung auf Basis der Zeitreihe";
+    DB_METRIC_OPTIONS.forEach(function (opt) {
+      const o = document.createElement("option");
+      o.value = opt.value;
+      o.textContent = opt.label;
+      dbMetricSel.appendChild(o);
+    });
+
     const dbPrefixInp = document.createElement("input");
     dbPrefixInp.type = "text";
     dbPrefixInp.className = "cms-input table-db-affix-input";
@@ -1142,6 +1175,7 @@
       if (typeof rIdx !== "number" || !col) {
         dbCellPill.textContent = "Zelle wählen";
         dbTickerInp.value = "";
+        dbMetricSel.value = "latest";
         dbPrefixInp.value = "";
         dbSuffixInp.value = "";
         dbDecInp.value = "2";
@@ -1156,6 +1190,7 @@
       dbCellPill.textContent = "Z" + (rIdx + 1) + " · " + (col.title || col.field);
       if (b) {
         dbTickerInp.value = b.ticker || "";
+        dbMetricSel.value = b.metric || "latest";
         dbPrefixInp.value = b.prefix != null ? String(b.prefix) : "";
         dbSuffixInp.value = b.suffix != null ? String(b.suffix) : "";
         dbDecInp.value = String(b.decimals != null ? b.decimals : 2);
@@ -1165,6 +1200,7 @@
         dbCopyBtn.disabled = false;
       } else {
         dbTickerInp.value = "";
+        dbMetricSel.value = "latest";
         dbPrefixInp.value = "";
         dbSuffixInp.value = "";
         dbDecInp.value = "2";
@@ -1265,6 +1301,7 @@
       const key = target.rowIdx + ":" + target.col.field;
       blk.cell_bindings[key] = {
         ticker: ticker,
+        metric: dbMetricSel.value || "latest",
         decimals: dec,
         prefix: dbPrefixInp.value != null ? String(dbPrefixInp.value) : "",
         suffix: dbSuffixInp.value != null ? String(dbSuffixInp.value) : "",
@@ -1290,7 +1327,7 @@
       }
     });
 
-    [dbPrefixInp, dbSuffixInp, dbDecInp, dbThousandsChk].forEach(function (inp) {
+    [dbMetricSel, dbPrefixInp, dbSuffixInp, dbDecInp, dbThousandsChk].forEach(function (inp) {
       inp.addEventListener("change", function () {
         const target = getActiveTargetCell();
         if (!target) return;
@@ -1348,6 +1385,7 @@
     dbBar.appendChild(dbLabel);
     dbBar.appendChild(dbCellPill);
     dbBar.appendChild(dbTickerInp);
+    dbBar.appendChild(dbMetricSel);
     dbBar.appendChild(dbPrefixInp);
     dbBar.appendChild(dbSuffixInp);
     dbBar.appendChild(dbDecInp);
@@ -2265,7 +2303,7 @@
             if (String(rowObj[col.field] || "").trim() === "#NA") {
               td.classList.add("is-db-na");
             }
-            td.title = "DB-Ticker: " + binding.ticker + (metaInfo && metaInfo.date ? " (Stand: " + metaInfo.date + ")" : "");
+            td.title = "DB-Ticker: " + binding.ticker + " · " + getDbMetricLabel(binding.metric) + (metaInfo && metaInfo.date ? " (Stand: " + metaInfo.date + ")" : "");
           }
           cellInp.style.textAlign = col.align || "left";
           cellInp.innerHTML = normalizeTableCellForEditor(rowObj[col.field]);

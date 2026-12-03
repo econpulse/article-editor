@@ -2407,6 +2407,11 @@ table.cms-grid-editor td.is-cell-selected.sel-right {
   min-width: 120px;
 }
 
+.table-db-metric-select {
+  width: 122px;
+  min-width: 105px;
+}
+
 .table-db-affix-input {
   width: 82px;
 }

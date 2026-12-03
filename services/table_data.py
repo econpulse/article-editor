@@ -2,7 +2,9 @@
 services/table_data.py
 ======================
 Datenbankgestützte Tabellenzellen (`cell_bindings` in TableBlock):
-- Lädt pro Ticker ausschließlich den letzten verfügbaren Wert aus `ts_db`.
+- Lädt pro Ticker den letzten verfügbaren Wert aus `ts_db` (für `metric="latest"`)
+  bzw. die benötigte Zeitreihe bis `max_date` für abgeleitete Kennzahlen
+  (`ytd_pct`, `mtd_pct`, `qtd_pct`, `1m_pct`, `3m_pct`, `1y_pct`, `52w_high`, `52w_low`, `ma_50`, `ma_200`).
 - Stichtagslogik:
   * Publizierte Artikel (`status == "published"` oder Publikationspaket-Rendering):
     Max-Datum = `publication_date`.
@@ -10,7 +12,7 @@ Datenbankgestützte Tabellenzellen (`cell_bindings` in TableBlock):
     Tatsächlich letzter verfügbarer Wert (`max_date=None`).
 - Formatiert Zahlenwerte mit Schweizer Tausendertrennzeichen (`'`) als Standard,
   konfigurierbaren Nachkommastellen sowie Präfix-/Suffix-Einheiten.
-- Fehlende oder ungültige Werte werden als `#NA` dargestellt.
+- Fehlende oder nicht berechenbare Werte werden als `#NA` dargestellt.
 """
 
 from __future__ import annotations
@@ -21,13 +23,17 @@ import math
 from datetime import date
 from typing import Any, Iterator
 
-from database.repository import query_latest_timeseries_values
+from database.repository import query_latest_timeseries_values, query_timeseries_data
+from services.timeseries_metrics import compute_metric, normalize_metric_id
 
 _FORCE_PUBLICATION_CUTOFF_VAR: contextvars.ContextVar[bool] = contextvars.ContextVar(
     "lukb_force_table_publication_cutoff", default=False
 )
 _LATEST_VALUES_SNAPSHOT_VAR: contextvars.ContextVar[dict[str, dict[str, Any]] | None] = contextvars.ContextVar(
     "lukb_table_latest_values_snapshot", default=None
+)
+_SERIES_SNAPSHOT_VAR: contextvars.ContextVar[dict[str, dict[str, Any]] | None] = contextvars.ContextVar(
+    "lukb_table_series_snapshot", default=None
 )
 
 
@@ -40,9 +46,11 @@ def publication_table_context() -> Iterator[None]:
     """
     cutoff_token = _FORCE_PUBLICATION_CUTOFF_VAR.set(True)
     snap_token = _LATEST_VALUES_SNAPSHOT_VAR.set({})
+    series_token = _SERIES_SNAPSHOT_VAR.set({})
     try:
         yield
     finally:
+        _SERIES_SNAPSHOT_VAR.reset(series_token)
         _LATEST_VALUES_SNAPSHOT_VAR.reset(snap_token)
         _FORCE_PUBLICATION_CUTOFF_VAR.reset(cutoff_token)
 
@@ -184,7 +192,6 @@ def fetch_latest_values_with_snapshot(
         for t in missing:
             u = str(t).strip().upper()
             entry = fetched.get(t) or fetched.get(u)
-            # Auch fehlende Ticker im Snapshot merken (None), damit nicht erneut abgefragt wird
             snap[u] = entry if entry is not None else {}
 
     out: dict[str, dict[str, Any]] = {}
@@ -197,16 +204,168 @@ def fetch_latest_values_with_snapshot(
     return out
 
 
+def fetch_timeseries_with_snapshot(
+    tickers: list[str],
+    max_date: str | date | None = None,
+) -> dict[str, dict[str, Any]]:
+    """
+    Lädt Zeitreihen (bis `max_date`) für abgeleitete Kennzahlen und nutzt im
+    Publikationspaket-Kontext einen gemeinsamen Snapshot.
+    """
+    if not tickers:
+        return {}
+
+    snap = _SERIES_SNAPSHOT_VAR.get()
+    if snap is None:
+        return query_timeseries_data(tickers, start_date=None, end_date=max_date)
+
+    missing: list[str] = []
+    for t in tickers:
+        u = str(t).strip().upper()
+        if u and u not in snap:
+            missing.append(t)
+
+    if missing:
+        fetched = query_timeseries_data(missing, start_date=None, end_date=max_date)
+        for t in missing:
+            u = str(t).strip().upper()
+            entry = fetched.get(t) or fetched.get(u)
+            snap[u] = entry if entry is not None else {}
+
+    out: dict[str, dict[str, Any]] = {}
+    for t in tickers:
+        u = str(t).strip().upper()
+        entry = snap.get(u)
+        if entry:
+            out[t] = entry
+            out[u] = entry
+    return out
+
+
+def _preload_data_for_bindings(
+    binding_dicts: list[dict[str, Any]],
+    *,
+    max_date: str | date | None = None,
+) -> tuple[dict[str, dict[str, Any]], dict[str, dict[str, Any]]]:
+    """
+    Lädt in minimalen Batch-Queries:
+    - Zeitreihen für Ticker mit abgeleiteten Kennzahlen (`metric != 'latest'`)
+    - Nur den letzten Wert für Ticker, die ausschliesslich als `'latest'` genutzt werden
+    """
+    ticker_needs_series: dict[str, str] = {}
+    ticker_latest_only: dict[str, str] = {}
+
+    for b in binding_dicts:
+        if not isinstance(b, dict):
+            continue
+        t = str(b.get("ticker") or "").strip()
+        if not t:
+            continue
+        u = t.upper()
+        metric = normalize_metric_id(b.get("metric"))
+        if metric != "latest":
+            ticker_needs_series[u] = t
+            ticker_latest_only.pop(u, None)
+        elif u not in ticker_needs_series:
+            ticker_latest_only[u] = t
+
+    series_data = (
+        fetch_timeseries_with_snapshot(list(ticker_needs_series.values()), max_date=max_date)
+        if ticker_needs_series
+        else {}
+    )
+    latest_data = (
+        fetch_latest_values_with_snapshot(list(ticker_latest_only.values()), max_date=max_date)
+        if ticker_latest_only
+        else {}
+    )
+    return latest_data, series_data
+
+
+def _evaluate_single_binding(
+    binding: dict[str, Any],
+    latest_data: dict[str, dict[str, Any]],
+    series_data: dict[str, dict[str, Any]],
+) -> dict[str, Any]:
+    ticker = str(binding.get("ticker") or "").strip()
+    metric = normalize_metric_id(binding.get("metric"))
+    u = ticker.upper()
+
+    raw_val: float | None = None
+    as_of_dt: date | None = None
+    series_name = ""
+
+    series_entry = series_data.get(ticker) or series_data.get(u)
+    if isinstance(series_entry, dict) and series_entry.get("points"):
+        series_name = str(series_entry.get("name") or "")
+        raw_val, as_of_dt = compute_metric(series_entry["points"], metric)
+    elif metric == "latest":
+        latest_entry = latest_data.get(ticker) or latest_data.get(u)
+        if isinstance(latest_entry, dict):
+            series_name = str(latest_entry.get("name") or "")
+            raw_val = latest_entry.get("value")
+            as_of_dt = latest_entry.get("date")
+
+    try:
+        decimals = int(binding.get("decimals", 2))
+    except (TypeError, ValueError):
+        decimals = 2
+    thousands_sep = binding.get("thousands_sep", True)
+    if isinstance(thousands_sep, str):
+        thousands_sep = thousands_sep.strip().lower() not in ("false", "0", "no", "off")
+    else:
+        thousands_sep = bool(thousands_sep)
+
+    formatted = format_market_value(
+        raw_val,
+        decimals=decimals,
+        prefix=str(binding.get("prefix") or ""),
+        suffix=str(binding.get("suffix") or ""),
+        thousands_sep=thousands_sep,
+    )
+    return {
+        "formatted": formatted,
+        "found": raw_val is not None and formatted != "#NA",
+        "date": as_of_dt.isoformat() if hasattr(as_of_dt, "isoformat") else (str(as_of_dt) if as_of_dt else None),
+        "name": series_name,
+    }
+
+
+def resolve_table_cell_bindings_map(
+    bindings: dict[str, Any],
+    *,
+    doc_status: str | None = None,
+    publication_date: str | date | None = None,
+) -> dict[str, dict[str, Any]]:
+    """
+    Löst ein `cell_bindings`-Dictionary (z.B. aus dem Editor-Frontend) vollständig auf
+    und gibt pro Zellschlüssel `{formatted, found, date, name}` zurück.
+    """
+    if not isinstance(bindings, dict) or not bindings:
+        return {}
+    max_date = get_effective_table_max_date(doc_status, publication_date)
+    binding_list = [b for b in bindings.values() if isinstance(b, dict)]
+    latest_data, series_data = _preload_data_for_bindings(binding_list, max_date=max_date)
+
+    results: dict[str, dict[str, Any]] = {}
+    for key, b in bindings.items():
+        if not isinstance(b, dict) or not str(b.get("ticker") or "").strip():
+            continue
+        results[str(key)] = _evaluate_single_binding(b, latest_data, series_data)
+    return results
+
+
 def resolve_table_block_bindings(
     table_blk: dict[str, Any],
     *,
     max_date: str | date | None = None,
+    preloaded_latest: dict[str, dict[str, Any]] | None = None,
+    preloaded_series: dict[str, dict[str, Any]] | None = None,
     preloaded_values: dict[str, dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """
     Löst alle `cell_bindings` eines TableBlock-Dicts auf und gibt eine Kopie mit
-    aktualisierten Zellwerten in `rows` zurück. Gibt Details der Auflösung in
-    `_resolved_bindings` optional nicht an das Schema weiter — nur `rows` wird befüllt.
+    aktualisierten Zellwerten in `rows` zurück.
     """
     bindings = table_blk.get("cell_bindings")
     if not isinstance(bindings, dict) or not bindings:
@@ -216,11 +375,18 @@ def resolve_table_block_bindings(
     if not isinstance(rows, list) or not rows:
         return table_blk
 
-    if preloaded_values is None:
-        tickers = extract_table_binding_tickers([table_blk])
-        values = fetch_latest_values_with_snapshot(tickers, max_date=max_date)
+    if preloaded_latest is None and preloaded_series is None:
+        if preloaded_values is not None:
+            latest_data = preloaded_values
+            series_data = {}
+        else:
+            latest_data, series_data = _preload_data_for_bindings(
+                [b for b in bindings.values() if isinstance(b, dict)],
+                max_date=max_date,
+            )
     else:
-        values = preloaded_values
+        latest_data = preloaded_latest or {}
+        series_data = preloaded_series or {}
 
     out_blk = dict(table_blk)
     new_rows = [dict(r) if isinstance(r, dict) else r for r in rows]
@@ -234,32 +400,11 @@ def resolve_table_block_bindings(
         r_idx, col_field = parsed
         if r_idx >= len(new_rows) or not isinstance(new_rows[r_idx], dict):
             continue
-
-        ticker = str(binding.get("ticker") or "").strip()
-        if not ticker:
+        if not str(binding.get("ticker") or "").strip():
             continue
 
-        entry = values.get(ticker) or values.get(ticker.upper())
-        raw_val = entry.get("value") if isinstance(entry, dict) else None
-
-        try:
-            decimals = int(binding.get("decimals", 2))
-        except (TypeError, ValueError):
-            decimals = 2
-        thousands_sep = binding.get("thousands_sep", True)
-        if isinstance(thousands_sep, str):
-            thousands_sep = thousands_sep.strip().lower() not in ("false", "0", "no", "off")
-        else:
-            thousands_sep = bool(thousands_sep)
-
-        formatted = format_market_value(
-            raw_val,
-            decimals=decimals,
-            prefix=str(binding.get("prefix") or ""),
-            suffix=str(binding.get("suffix") or ""),
-            thousands_sep=thousands_sep,
-        )
-        new_rows[r_idx][col_field] = formatted
+        eval_res = _evaluate_single_binding(binding, latest_data, series_data)
+        new_rows[r_idx][col_field] = eval_res["formatted"]
 
     out_blk["rows"] = new_rows
     return out_blk
@@ -272,18 +417,25 @@ def resolve_blocks_table_bindings(
     publication_date: str | date | None = None,
 ) -> list[dict[str, Any]]:
     """
-    Löst alle `cell_bindings` über eine Liste von Block-Dicts hinweg in einem
-    einzigen Batch-DB-Query auf und gibt eine aktualisierte Block-Liste zurück.
+    Löst alle `cell_bindings` über eine Liste von Block-Dicts hinweg in minimalen
+    Batch-DB-Queries auf und gibt eine aktualisierte Block-Liste zurück.
     """
     if not blocks:
         return blocks
 
-    tickers = extract_table_binding_tickers(blocks)
-    if not tickers:
+    all_binding_dicts: list[dict[str, Any]] = []
+    for tbl in _iter_table_dicts(blocks):
+        bindings = tbl.get("cell_bindings")
+        if isinstance(bindings, dict):
+            for b in bindings.values():
+                if isinstance(b, dict) and str(b.get("ticker") or "").strip():
+                    all_binding_dicts.append(b)
+
+    if not all_binding_dicts:
         return blocks
 
     max_date = get_effective_table_max_date(doc_status, publication_date)
-    values = fetch_latest_values_with_snapshot(tickers, max_date=max_date)
+    latest_data, series_data = _preload_data_for_bindings(all_binding_dicts, max_date=max_date)
 
     resolved_blocks: list[dict[str, Any]] = []
     for blk in blocks:
@@ -293,7 +445,12 @@ def resolve_blocks_table_bindings(
         btype = blk.get("type")
         if btype == "table" and blk.get("cell_bindings"):
             resolved_blocks.append(
-                resolve_table_block_bindings(blk, max_date=max_date, preloaded_values=values)
+                resolve_table_block_bindings(
+                    blk,
+                    max_date=max_date,
+                    preloaded_latest=latest_data,
+                    preloaded_series=series_data,
+                )
             )
         elif btype == "media_text" and isinstance(blk.get("media"), dict):
             media = blk["media"]
@@ -301,7 +458,10 @@ def resolve_blocks_table_bindings(
             if mtype == "table" and media.get("cell_bindings"):
                 bcopy = dict(blk)
                 bcopy["media"] = resolve_table_block_bindings(
-                    media, max_date=max_date, preloaded_values=values
+                    media,
+                    max_date=max_date,
+                    preloaded_latest=latest_data,
+                    preloaded_series=series_data,
                 )
                 resolved_blocks.append(bcopy)
             else:

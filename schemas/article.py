@@ -585,6 +585,7 @@ class TableMerge(BaseModel):
 
 class TableCellBinding(BaseModel):
     ticker: str = Field(min_length=1, description="Ticker in ts_db")
+    metric: str = Field(default="latest", description="Kennzahl (z.B. latest, ytd_pct, mtd_pct, qtd_pct, 52w_high, 52w_low, ma_50, ma_200)")
     decimals: int = Field(default=2, ge=0, le=8, description="Anzahl Nachkommastellen")
     prefix: str = Field(default="", description="Einheit / Text vor der Zahl")
     suffix: str = Field(default="", description="Einheit / Text nach der Zahl")
@@ -594,6 +595,13 @@ class TableCellBinding(BaseModel):
     @classmethod
     def validate_binding_ticker(cls, v: Any) -> str:
         return str(v or "").strip()
+
+    @field_validator("metric", mode="before")
+    @classmethod
+    def validate_binding_metric(cls, v: Any) -> str:
+        from services.timeseries_metrics import normalize_metric_id
+
+        return normalize_metric_id(v)
 
     @field_validator("decimals", mode="before")
     @classmethod

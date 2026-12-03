@@ -14,7 +14,7 @@ import re
 from typing import Any
 from shiny import Inputs, Outputs, Session, reactive
 
-from database.repository import query_latest_timeseries_values, search_tickers
+from database.repository import search_tickers
 from schemas.article import ArticleDocument
 from server.collab import (
     get_peer_preview_mode,
@@ -26,7 +26,7 @@ from server.state import SessionState, guard_async_effect
 from services.chart_common import _render_empty_state_svg
 from services.chart_generator import generate_db_chart_svg
 from services.custom_chart_generator import generate_custom_chart_svg
-from services.table_data import format_market_value, get_effective_table_max_date
+from services.table_data import resolve_table_cell_bindings_map
 
 logger = logging.getLogger("lukb_cms.preview_handlers")
 
@@ -138,53 +138,12 @@ def register_preview_handlers(
 
             doc_status = payload.get("doc_status")
             pub_date = payload.get("publication_date")
-            max_date = get_effective_table_max_date(doc_status, pub_date)
-
-            tickers: list[str] = []
-            seen_upper: set[str] = set()
-            for b in bindings.values():
-                if not isinstance(b, dict):
-                    continue
-                t = str(b.get("ticker") or "").strip()
-                if t and t.upper() not in seen_upper:
-                    seen_upper.add(t.upper())
-                    tickers.append(t)
-
-            db_values = await asyncio.to_thread(query_latest_timeseries_values, tickers, max_date=max_date)
-
-            results: dict[str, dict[str, Any]] = {}
-            for key, b in bindings.items():
-                if not isinstance(b, dict):
-                    continue
-                ticker = str(b.get("ticker") or "").strip()
-                if not ticker:
-                    continue
-                entry = db_values.get(ticker) or db_values.get(ticker.upper())
-                raw_val = entry.get("value") if isinstance(entry, dict) else None
-                try:
-                    decimals = int(b.get("decimals", 2))
-                except (TypeError, ValueError):
-                    decimals = 2
-                thousands_sep = b.get("thousands_sep", True)
-                if isinstance(thousands_sep, str):
-                    thousands_sep = thousands_sep.strip().lower() not in ("false", "0", "no", "off")
-                else:
-                    thousands_sep = bool(thousands_sep)
-
-                formatted = format_market_value(
-                    raw_val,
-                    decimals=decimals,
-                    prefix=str(b.get("prefix") or ""),
-                    suffix=str(b.get("suffix") or ""),
-                    thousands_sep=thousands_sep,
-                )
-                dt_val = entry.get("date") if isinstance(entry, dict) else None
-                results[str(key)] = {
-                    "formatted": formatted,
-                    "found": entry is not None and raw_val is not None,
-                    "date": dt_val.isoformat() if hasattr(dt_val, "isoformat") else (str(dt_val) if dt_val else None),
-                    "name": str(entry.get("name") or "") if isinstance(entry, dict) else "",
-                }
+            results = await asyncio.to_thread(
+                resolve_table_cell_bindings_map,
+                bindings,
+                doc_status=doc_status,
+                publication_date=pub_date,
+            )
 
             await state.safe_send(
                 "lukb_table_cells_resolved",
