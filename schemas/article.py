@@ -416,6 +416,41 @@ class TimeSeriesItem(BaseModel):
     )
     label: str = Field(default="", description="Optionaler Legenden-Name (überschreibt ts_db.name)")
     y_axis: Literal["left", "right"] = Field(default="left", description="Zugewiesene Y-Achse ('left' oder 'right')")
+    transform: Literal["none", "pct_chg", "abs_chg"] = Field(
+        default="none",
+        description="Optionale Zeitreihen-Berechnung ('none', 'pct_chg', 'abs_chg')",
+    )
+    lag_value: int = Field(
+        default=1,
+        ge=1,
+        le=3650,
+        description="Lag-Anzahl für %Chg / AbsChg (z.B. 1 für YoY/MoM/QoQ)",
+    )
+    lag_unit: Literal["D", "W", "M", "Q", "Y", "obs"] = Field(
+        default="Y",
+        description="Lag-Einheit ('D'=Tage, 'W'=Wochen, 'M'=Monate, 'Q'=Quartale, 'Y'=Jahre, 'obs'=Beobachtungen)",
+    )
+
+    @field_validator("transform", mode="before")
+    @classmethod
+    def validate_transform(cls, v: Any) -> str:
+        from services.timeseries_metrics import normalize_transform_mode
+
+        return normalize_transform_mode(v)
+
+    @field_validator("lag_value", mode="before")
+    @classmethod
+    def validate_lag_value(cls, v: Any) -> int:
+        from services.timeseries_metrics import normalize_lag_value
+
+        return normalize_lag_value(v)
+
+    @field_validator("lag_unit", mode="before")
+    @classmethod
+    def validate_lag_unit(cls, v: Any) -> str:
+        from services.timeseries_metrics import normalize_lag_unit
+
+        return normalize_lag_unit(v)
 
     @field_validator("line_style", mode="before")
     @classmethod

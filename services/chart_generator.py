@@ -38,10 +38,19 @@ from services.chart_common import (
     extract_series_chart_types as _extract_series_chart_types,
     format_axis_ticks,
     normalize_y_axis_config,
+    parse_flexible_date,
     render_timeseries_svg,
     resolve_chart_palette,
     resolve_legend_columns,
     resolve_show_legend,
+)
+from services.timeseries_metrics import (
+    compute_lookback_start_date,
+    format_transform_suffix,
+    normalize_lag_unit,
+    normalize_lag_value,
+    normalize_transform_mode,
+    transform_timeseries_change,
 )
 
 
@@ -87,17 +96,26 @@ def _normalize_db_series_item(item: Any) -> dict[str, Any]:
         lbl = str(item.get("label") or "").strip()
         y_ax = "right" if str(item.get("y_axis") or "left").strip().lower() == "right" else "left"
         l_style = "dashed" if str(item.get("line_style") or "solid").strip().lower() == "dashed" else "solid"
+        tr = normalize_transform_mode(item.get("transform"))
+        lv = normalize_lag_value(item.get("lag_value", 1))
+        lu = normalize_lag_unit(item.get("lag_unit", "Y"))
     else:
         t_str = str(getattr(item, "ticker", "") or "").strip()
         lbl = str(getattr(item, "label", "") or "").strip()
         y_ax = "right" if str(getattr(item, "y_axis", "left") or "left").strip().lower() == "right" else "left"
         l_style = "dashed" if str(getattr(item, "line_style", "solid") or "solid").strip().lower() == "dashed" else "solid"
+        tr = normalize_transform_mode(getattr(item, "transform", "none"))
+        lv = normalize_lag_value(getattr(item, "lag_value", 1))
+        lu = normalize_lag_unit(getattr(item, "lag_unit", "Y"))
     return {
         "ticker": t_str,
         "label": lbl,
         "chart_types": _extract_series_chart_types(item),
         "line_style": l_style,
         "y_axis": y_ax,
+        "transform": tr,
+        "lag_value": lv,
+        "lag_unit": lu,
     }
 
 
@@ -168,6 +186,9 @@ def generate_db_chart_svg(
                     "line_style": norm["line_style"],
                     "label": norm["label"],
                     "y_axis": norm["y_axis"],
+                    "transform": norm["transform"],
+                    "lag_value": norm["lag_value"],
+                    "lag_unit": norm["lag_unit"],
                     "color": active_palette[raw_idx % len(active_palette)],
                 }
             )
@@ -181,23 +202,27 @@ def generate_db_chart_svg(
 
     requested_tickers = [it["ticker"] for it in configured_items]
     end_date_limit = max_date or block_data.get("end_date")
+    query_start_date = compute_lookback_start_date(start_date_str, configured_items)
+    display_start_dt = parse_flexible_date(start_date_str)
     try:
         if pkg_ts_cache is not None:
             ts_key = json.dumps(
                 {
                     "tickers": [t.upper() for t in requested_tickers],
-                    "start": start_date_str,
+                    "start": str(query_start_date),
                     "end": str(end_date_limit or ""),
                 },
                 sort_keys=True,
             )
             if ts_key not in pkg_ts_cache:
                 pkg_ts_cache[ts_key] = query_timeseries_data(
-                    requested_tickers, start_date=start_date_str, end_date=end_date_limit
+                    requested_tickers, start_date=query_start_date, end_date=end_date_limit
                 )
             db_data = pkg_ts_cache[ts_key]
         else:
-            db_data = query_timeseries_data(requested_tickers, start_date=start_date_str, end_date=end_date_limit)
+            db_data = query_timeseries_data(
+                requested_tickers, start_date=query_start_date, end_date=end_date_limit
+            )
     except Exception as exc:
         logger.warning(f"DB-Chart-Abfrage fehlgeschlagen ({requested_tickers}, start={start_date_str}): {exc}")
         return _render_empty_state_svg(
@@ -214,12 +239,29 @@ def generate_db_chart_svg(
             continue
 
         pts: list[tuple[date, float]] = list(entry["points"])
-        if rebasing == "index_100" and pts:
+        tr_mode = it["transform"]
+        if tr_mode != "none":
+            pts = transform_timeseries_change(
+                pts,
+                transform=tr_mode,
+                lag_value=it["lag_value"],
+                lag_unit=it["lag_unit"],
+            )
+        if display_start_dt is not None:
+            pts = [(d, v) for d, v in pts if d >= display_start_dt]
+        if not pts:
+            continue
+
+        if rebasing == "index_100" and tr_mode == "none" and pts:
             base_val = pts[0][1]
             if abs(base_val) > 1e-12:
                 pts = [(d, (v / base_val) * 100.0) for d, v in pts]
 
-        display_label = it["label"] if it["label"] else (entry.get("name") or entry.get("ticker") or req_t)
+        if it["label"]:
+            display_label = it["label"]
+        else:
+            base_name = entry.get("name") or entry.get("ticker") or req_t
+            display_label = base_name + format_transform_suffix(tr_mode, it["lag_value"], it["lag_unit"])
         resolved_series.append(
             {
                 "ticker": entry.get("ticker", req_t),

@@ -547,6 +547,9 @@
         sItem.chart_type = sItem.chart_types[0];
         delete sItem.color;
 
+        const card = document.createElement("div");
+        card.className = "db-chart-series-card";
+
         const row = document.createElement("div");
         row.className = "db-chart-series-row";
 
@@ -659,7 +662,132 @@
         row.appendChild(axisToggle);
         row.appendChild(labelInp);
         row.appendChild(delBtn);
-        seriesListEl.appendChild(row);
+
+        // Transformations-Leiste pro Zeitreihe (%Chg / AbsChg mit Kalender-Lags)
+        if (!sItem.transform) sItem.transform = "none";
+        if (sItem.lag_value == null) sItem.lag_value = 1;
+        if (!sItem.lag_unit) sItem.lag_unit = "Y";
+
+        function getSeriesTransformPresetKey() {
+          const tr = sItem.transform || "none";
+          const lv = Number(sItem.lag_value || 1);
+          const lu = String(sItem.lag_unit || "Y");
+          if (tr === "none") return "none";
+          if (tr === "pct_chg" && lv === 1 && lu === "Y") return "pct_yoy";
+          if (tr === "pct_chg" && lv === 1 && lu === "M") return "pct_mom";
+          if (tr === "pct_chg" && lv === 1 && lu === "Q") return "pct_qoq";
+          if (tr === "pct_chg") return "pct_custom";
+          return "abs_custom";
+        }
+
+        const trRow = document.createElement("div");
+        trRow.className = "db-chart-series-transform-row";
+
+        const trLbl = document.createElement("span");
+        trLbl.className = "db-chart-series-transform-lbl";
+        trLbl.textContent = "Berechnung:";
+
+        const trSel = document.createElement("select");
+        trSel.className = "cms-input db-series-transform-sel";
+        [
+          { value: "none", label: "Originalwert" },
+          { value: "pct_yoy", label: "% YoY (Vorjahr)" },
+          { value: "pct_mom", label: "% MoM (Vormonat)" },
+          { value: "pct_qoq", label: "% QoQ (Vorquartal)" },
+          { value: "pct_custom", label: "% Chg (Benutzerdefiniert)" },
+          { value: "abs_custom", label: "Abs. Chg (Benutzerdefiniert)" },
+        ].forEach(function (opt) {
+          const o = document.createElement("option");
+          o.value = opt.value;
+          o.textContent = opt.label;
+          trSel.appendChild(o);
+        });
+        trSel.value = getSeriesTransformPresetKey();
+
+        const lagInp = document.createElement("input");
+        lagInp.type = "number";
+        lagInp.className = "cms-input db-series-lag-inp";
+        lagInp.min = "1";
+        lagInp.max = "3650";
+        lagInp.value = String(sItem.lag_value || 1);
+        lagInp.title = "Lag-Anzahl";
+
+        const unitSel = document.createElement("select");
+        unitSel.className = "cms-input db-series-lag-unit-sel";
+        [
+          { value: "D", label: "Tage" },
+          { value: "W", label: "Wochen" },
+          { value: "M", label: "Monate" },
+          { value: "Q", label: "Quartale" },
+          { value: "Y", label: "Jahre" },
+          { value: "obs", label: "Beob." },
+        ].forEach(function (opt) {
+          const o = document.createElement("option");
+          o.value = opt.value;
+          o.textContent = opt.label;
+          unitSel.appendChild(o);
+        });
+        unitSel.value = String(sItem.lag_unit || "Y");
+
+        function syncCustomLagVisibility() {
+          const isCustom = trSel.value === "pct_custom" || trSel.value === "abs_custom";
+          lagInp.style.display = isCustom ? "" : "none";
+          unitSel.style.display = isCustom ? "" : "none";
+        }
+        syncCustomLagVisibility();
+
+        trSel.addEventListener("change", function () {
+          const v = trSel.value;
+          if (v === "none") {
+            sItem.transform = "none";
+          } else if (v === "pct_yoy") {
+            sItem.transform = "pct_chg";
+            sItem.lag_value = 1;
+            sItem.lag_unit = "Y";
+          } else if (v === "pct_mom") {
+            sItem.transform = "pct_chg";
+            sItem.lag_value = 1;
+            sItem.lag_unit = "M";
+          } else if (v === "pct_qoq") {
+            sItem.transform = "pct_chg";
+            sItem.lag_value = 1;
+            sItem.lag_unit = "Q";
+          } else if (v === "pct_custom") {
+            sItem.transform = "pct_chg";
+          } else if (v === "abs_custom") {
+            sItem.transform = "abs_chg";
+          }
+          lagInp.value = String(sItem.lag_value || 1);
+          unitSel.value = String(sItem.lag_unit || "Y");
+          syncCustomLagVisibility();
+          requestDbChartPreview(blk, true);
+          markDirty();
+        });
+
+        lagInp.addEventListener("change", function () {
+          let n = parseInt(lagInp.value, 10);
+          if (isNaN(n) || n < 1) n = 1;
+          if (n > 3650) n = 3650;
+          lagInp.value = String(n);
+          sItem.lag_value = n;
+          requestDbChartPreview(blk, true);
+          markDirty();
+        });
+
+        unitSel.addEventListener("change", function () {
+          sItem.lag_unit = unitSel.value || "Y";
+          requestDbChartPreview(blk, true);
+          markDirty();
+        });
+
+        trRow.appendChild(trLbl);
+        trRow.appendChild(trSel);
+        trRow.appendChild(lagInp);
+        trRow.appendChild(unitSel);
+
+        card.appendChild(row);
+        card.appendChild(trRow);
+        seriesListEl.appendChild(card);
       });
 
       if (typeof window.Sortable !== "undefined" && blk.series.length > 1) {

@@ -10,10 +10,12 @@ unabhängig auch von Chart-Modulen genutzt werden.
 
 from __future__ import annotations
 
+import bisect
 import calendar
 import math
+import statistics
 from datetime import date, timedelta
-from typing import Iterable, Sequence
+from typing import Any, Iterable, Sequence
 
 METRIC_LABELS: dict[str, str] = {
     "latest": "Wert (Letzter)",
@@ -223,3 +225,270 @@ def required_history_start_date(
         candidates.append(_subtract_months(date(ref.year, ref.month, 1), 1))
 
     return min(candidates) if candidates else None
+
+
+# ============================================================================
+# Zeitreihen-Transformationen (% Change & Absolute Change mit Kalender-Lags)
+# ============================================================================
+
+SUPPORTED_TRANSFORMS: tuple[str, ...] = ("none", "pct_chg", "abs_chg")
+SUPPORTED_LAG_UNITS: tuple[str, ...] = ("D", "W", "M", "Q", "Y", "obs")
+
+
+def normalize_transform_mode(mode: Any) -> str:
+    m = str(mode or "none").strip().lower()
+    return m if m in SUPPORTED_TRANSFORMS else "none"
+
+
+def normalize_lag_unit(unit: Any) -> str:
+    raw = str(unit or "Y").strip()
+    if raw.lower() == "obs":
+        return "obs"
+    u = raw.upper()
+    return u if u in SUPPORTED_LAG_UNITS else "Y"
+
+
+def normalize_lag_value(val: Any) -> int:
+    try:
+        n = int(float(val))
+    except (TypeError, ValueError):
+        return 1
+    return max(1, min(3650, n))
+
+
+def detect_series_frequency(points: Sequence[tuple[date, float]]) -> str:
+    """
+    Erkennt anhand des Median-Abstands aufeinanderfolgender Datenpunkte die
+    Frequenz einer Zeitreihe: 'daily', 'weekly', 'monthly', 'quarterly' oder 'annual'.
+    """
+    if len(points) < 2:
+        return "daily"
+    deltas = [
+        (points[i][0] - points[i - 1][0]).days
+        for i in range(1, len(points))
+        if points[i][0] > points[i - 1][0]
+    ]
+    if not deltas:
+        return "daily"
+    med = statistics.median(deltas)
+    if med <= 5:
+        return "daily"
+    if med <= 12:
+        return "weekly"
+    if med <= 45:
+        return "monthly"
+    if med <= 120:
+        return "quarterly"
+    return "annual"
+
+
+def _month_key(dt: date) -> tuple[int, int]:
+    return (dt.year, dt.month)
+
+
+def _quarter_key(dt: date) -> tuple[int, int]:
+    return (dt.year, (dt.month - 1) // 3 + 1)
+
+
+def _shift_month_key(year: int, month: int, delta_months: int) -> tuple[int, int]:
+    total = (year * 12 + (month - 1)) + delta_months
+    return (total // 12, (total % 12) + 1)
+
+
+def _shift_quarter_key(year: int, quarter: int, delta_quarters: int) -> tuple[int, int]:
+    total = (year * 4 + (quarter - 1)) + delta_quarters
+    return (total // 4, (total % 4) + 1)
+
+
+def transform_timeseries_change(
+    points: Sequence[tuple[date, float]],
+    transform: str | None = "none",
+    lag_value: int = 1,
+    lag_unit: str = "Y",
+    *,
+    tolerance_days: int = 10,
+) -> list[tuple[date, float]]:
+    """
+    Berechnet `% Chg` ('pct_chg') oder `Absolute Chg` ('abs_chg') für eine Zeitreihe.
+
+    - Bei monatlichen / quartalsweisen / jährlichen Reihen und Kalender-Lags ('M', 'Q', 'Y')
+      wird exakt auf die jeweilige Zielperiode gematcht (z.B. gleicher Monat im Vorjahr).
+      Fehlt der Wert in der Zielperiode (z.B. fehlender Monat), wird kein falscher
+      Vormonat verwendet, sondern der Punkt ausgelassen.
+    - Bei täglichen / wöchentlichen Reihen (oder 'D'/'W'-Lags) wird der am besten
+      passende Handelstag `<= target_date` innerhalb von `tolerance_days` verwendet.
+    - Bei `lag_unit == 'obs'` wird direkt der Punkt `i - lag_value` verwendet.
+    """
+    mode = normalize_transform_mode(transform)
+    clean = _ensure_clean_sorted_points(points)
+    if mode == "none" or not clean:
+        return clean
+
+    lag_n = normalize_lag_value(lag_value)
+    unit = normalize_lag_unit(lag_unit)
+    tol = max(0, int(tolerance_days))
+
+    def _calc(cur_val: float, ref_val: float) -> float | None:
+        if mode == "pct_chg":
+            if abs(ref_val) <= 1e-12:
+                return None
+            return ((cur_val / ref_val) - 1.0) * 100.0
+        return cur_val - ref_val
+
+    out: list[tuple[date, float]] = []
+
+    if unit == "obs":
+        for i in range(lag_n, len(clean)):
+            dt, val = clean[i]
+            _, ref_val = clean[i - lag_n]
+            res = _calc(val, ref_val)
+            if res is not None:
+                out.append((dt, res))
+        return out
+
+    freq = detect_series_frequency(clean)
+
+    # Exaktes Perioden-Matching für monatliche / quartalsweise / jährliche Daten
+    if freq == "monthly" and unit in ("M", "Q", "Y"):
+        delta_m = lag_n * (12 if unit == "Y" else (3 if unit == "Q" else 1))
+        by_month: dict[tuple[int, int], float] = {}
+        for dt, val in clean:
+            by_month[_month_key(dt)] = val
+        for dt, val in clean:
+            target_key = _shift_month_key(dt.year, dt.month, -delta_m)
+            ref_val = by_month.get(target_key)
+            if ref_val is None:
+                continue
+            res = _calc(val, ref_val)
+            if res is not None:
+                out.append((dt, res))
+        return out
+
+    if freq == "quarterly" and unit in ("Q", "Y"):
+        delta_q = lag_n * (4 if unit == "Y" else 1)
+        by_quarter: dict[tuple[int, int], float] = {}
+        for dt, val in clean:
+            by_quarter[_quarter_key(dt)] = val
+        for dt, val in clean:
+            q_yr, q_num = _quarter_key(dt)
+            target_key = _shift_quarter_key(q_yr, q_num, -delta_q)
+            ref_val = by_quarter.get(target_key)
+            if ref_val is None:
+                continue
+            res = _calc(val, ref_val)
+            if res is not None:
+                out.append((dt, res))
+        return out
+
+    if freq == "annual" and unit == "Y":
+        by_year: dict[int, float] = {}
+        for dt, val in clean:
+            by_year[dt.year] = val
+        for dt, val in clean:
+            ref_val = by_year.get(dt.year - lag_n)
+            if ref_val is None:
+                continue
+            res = _calc(val, ref_val)
+            if res is not None:
+                out.append((dt, res))
+        return out
+
+    # Tägliche / wöchentliche / unregelmässige Daten: Annäherung an besten passenden Wert <= target_dt
+    dates = [dt for dt, _ in clean]
+    for dt, val in clean:
+        if unit == "D":
+            target_dt = dt - timedelta(days=lag_n)
+        elif unit == "W":
+            target_dt = dt - timedelta(days=lag_n * 7)
+        elif unit == "M":
+            target_dt = _subtract_months(dt, lag_n)
+        elif unit == "Q":
+            target_dt = _subtract_months(dt, lag_n * 3)
+        else:  # "Y"
+            target_dt = _subtract_months(dt, lag_n * 12)
+
+        idx = bisect.bisect_right(dates, target_dt) - 1
+        if idx < 0:
+            continue
+        ref_dt, ref_val = clean[idx]
+        if (target_dt - ref_dt).days > tol:
+            continue
+        res = _calc(val, ref_val)
+        if res is not None:
+            out.append((dt, res))
+
+    return out
+
+
+def compute_lookback_start_date(
+    start_date: str | date,
+    series_items: Sequence[dict[str, Any]],
+) -> date | str:
+    """
+    Berechnet ein vorverlagertes `start_date` für die DB-Abfrage, damit auch für die
+    ersten Datenpunkte im Chart genügend Vorperioden-Werte für %Chg / AbsChg geladen werden.
+    """
+    if isinstance(start_date, date):
+        base_dt = start_date
+    else:
+        try:
+            base_dt = date.fromisoformat(str(start_date).strip()[:10])
+        except ValueError:
+            return start_date
+
+    extra_days = 0
+    for item in series_items or []:
+        if not isinstance(item, dict):
+            continue
+        mode = normalize_transform_mode(item.get("transform"))
+        if mode == "none":
+            continue
+        lag_n = normalize_lag_value(item.get("lag_value", 1))
+        unit = normalize_lag_unit(item.get("lag_unit", "Y"))
+        if unit == "D":
+            days = lag_n + 14
+        elif unit == "W":
+            days = lag_n * 7 + 14
+        elif unit == "M":
+            days = lag_n * 31 + 20
+        elif unit == "Q":
+            days = lag_n * 93 + 25
+        elif unit == "Y":
+            days = lag_n * 366 + 30
+        else:  # "obs" (konservativer Puffer, auch für Monatsdaten geeignet)
+            days = lag_n * 32 + 30
+        if days > extra_days:
+            extra_days = days
+
+    if extra_days <= 0:
+        return base_dt
+    candidate = base_dt - timedelta(days=extra_days)
+    # MSSQL DATETIME-Kompatibilität
+    return max(candidate, date(1753, 1, 1))
+
+
+def format_transform_suffix(
+    transform: str | None,
+    lag_value: int = 1,
+    lag_unit: str = "Y",
+) -> str:
+    """Erzeugt ein kompaktes Legenden-Suffix für transformierte DB-Chart-Reihen."""
+    mode = normalize_transform_mode(transform)
+    if mode == "none":
+        return ""
+    lag_n = normalize_lag_value(lag_value)
+    unit = normalize_lag_unit(lag_unit)
+
+    if lag_n == 1 and unit == "Y":
+        tag = "YoY"
+    elif lag_n == 1 and unit == "M":
+        tag = "MoM"
+    elif lag_n == 1 and unit == "Q":
+        tag = "QoQ"
+    elif unit == "obs":
+        tag = f"{lag_n} Beob."
+    else:
+        unit_de = "J" if unit == "Y" else unit
+        tag = f"{lag_n}{unit_de}"
+
+    return f" (% {tag})" if mode == "pct_chg" else f" (Δ {tag})"
