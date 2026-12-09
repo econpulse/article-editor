@@ -44,6 +44,9 @@
     const toolbar = pane.querySelector(".blocks-toolbar-sticky");
     if (toolbar) {
       toolbar.querySelectorAll("button").forEach(function (btn) {
+        if (btn.closest("#lukb-edit-mode-bar") || btn.closest("#lukb-suggestions-banner")) {
+          return;
+        }
         btn.disabled = isRo;
       });
     }

@@ -279,26 +279,31 @@ def block_toolbar_ui() -> ui.Tag:
         )
 
     return ui.div(
+        ui.div(id="lukb-edit-mode-bar", class_="edit-mode-bar", style="display:none;"),
+        ui.div(id="lukb-suggestions-banner", class_="suggestions-banner", style="display:none;"),
         ui.div(
-            ui.span(
-                "Inhaltsblöcke (per Drag & Drop ⋮⋮ sortierbar):",
-                class_="font-medium",
-                style="color:#002855;font-size:13.5px;",
+            ui.div(
+                ui.span(
+                    "Inhaltsblöcke (per Drag & Drop ⋮⋮ sortierbar):",
+                    class_="font-medium",
+                    style="color:#002855;font-size:13.5px;",
+                ),
+                ui.tags.button(
+                    ui.span("↩", class_="undo-icon", style="font-size:14px;margin-right:4px;"),
+                    "Rückgängig",
+                    id="btn-undo-action",
+                    type="button",
+                    class_="btn-lukb btn-lukb-ghost btn-lukb-sm btn-undo-action btn-undo-disabled",
+                    title="Gelöschten Block rückgängig machen (Ctrl+Z)",
+                    disabled=True,
+                    onclick="if(window.lukbPerformUndo){window.lukbPerformUndo();}",
+                ),
+                class_="blocks-toolbar-left",
+                style="display:flex;align-items:center;gap:10px;",
             ),
-            ui.tags.button(
-                ui.span("↩", class_="undo-icon", style="font-size:14px;margin-right:4px;"),
-                "Rückgängig",
-                id="btn-undo-action",
-                type="button",
-                class_="btn-lukb btn-lukb-ghost btn-lukb-sm btn-undo-action btn-undo-disabled",
-                title="Gelöschten Block rückgängig machen (Ctrl+Z)",
-                disabled=True,
-                onclick="if(window.lukbPerformUndo){window.lukbPerformUndo();}",
-            ),
-            class_="blocks-toolbar-left",
-            style="display:flex;align-items:center;gap:10px;",
+            ui.div(*buttons, class_="add-block-bar"),
+            class_="blocks-toolbar-main-row",
         ),
-        ui.div(*buttons, class_="add-block-bar"),
         class_="blocks-toolbar-sticky",
     )
 
@@ -320,8 +325,6 @@ def editor_ui(templates_list: list[dict[str, Any]] | None = None) -> ui.Tag:
             class_="publish-sync-banner",
             style="display:none;",
         ),
-        ui.div(id="lukb-edit-mode-bar", class_="edit-mode-bar", style="display:none;"),
-        ui.div(id="lukb-suggestions-banner", class_="suggestions-banner", style="display:none;"),
         document_metadata_card_ui(templates_list),
         block_toolbar_ui(),
         blocks_canvas_ui(),
