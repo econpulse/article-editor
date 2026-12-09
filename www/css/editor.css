@@ -3821,3 +3821,13 @@ table.cms-grid-editor td.is-db-bound.is-db-na .table-db-cell-badge {
 .lukb-sug-pulse {
   animation: lukb-undo-pulse 0.8s ease;
 }
+
+.lukb-suggestion-highlighted.lukb-sug-added {
+  border-color: #10B981 !important;
+  box-shadow: 0 0 0 2px rgba(16, 185, 129, 0.22);
+}
+
+.lukb-sug-ghost-card.lukb-sug-ghost-deleted {
+  border: 2px dashed #EF4444;
+  background: #FEF2F2;
+}

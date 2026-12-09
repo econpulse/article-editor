@@ -191,16 +191,10 @@
       return;
     }
 
-    // Für Reviewer im eigenen Vorschlagsmodus genügt der Hinweis im Mode-Bar, ausser wenn Highlighting gewünscht
     const caps = state.capabilities || {};
-    if (!caps.can_edit && list.every(function (s) { return s.is_own; })) {
-      banner.style.display = "none";
-      banner.innerHTML = "";
-      return;
-    }
-
     const activeSug = getActiveSuggestion() || list[0];
     state.activeSuggestionId = activeSug.id;
+    const canDecide = !!(caps.can_edit && !activeSug.is_own);
 
     banner.style.display = "flex";
     banner.innerHTML = "";
@@ -210,13 +204,16 @@
 
     const titleWrap = document.createElement("div");
     titleWrap.className = "suggestions-banner-title";
-    titleWrap.innerHTML = "<strong>💬 Offene Änderungsvorschläge:</strong>";
+    titleWrap.innerHTML = activeSug.is_own && list.length === 1
+      ? "<strong>💬 Meine Änderungsvorschläge:</strong>"
+      : "<strong>💬 Offene Änderungsvorschläge:</strong>";
 
     list.forEach(function (sug) {
       const chip = document.createElement("button");
       chip.type = "button";
       chip.className = "sug-author-chip" + (sug.id === activeSug.id ? " active" : "");
-      chip.textContent = (sug.author_display_name || sug.author_user) + " (" + sug.open_count + ")";
+      const authorLbl = sug.is_own ? "Meine Änderungen" : (sug.author_display_name || sug.author_user);
+      chip.textContent = authorLbl + " (" + sug.open_count + ")";
       chip.addEventListener("click", function () {
         state.activeSuggestionId = sug.id;
         _navCursor = -1;
@@ -279,7 +276,7 @@
     });
     actions.appendChild(pvBtn);
 
-    if (caps.can_edit) {
+    if (canDecide) {
       const acceptAllBtn = document.createElement("button");
       acceptAllBtn.type = "button";
       acceptAllBtn.className = "btn-lukb btn-lukb-sm sug-btn-accept";
@@ -409,11 +406,11 @@
 
     if (!state.highlightSuggestions) return;
     const caps = state.capabilities || {};
-    if (!caps.can_edit) return;
-
     const activeSug = getActiveSuggestion();
     if (!activeSug || !Array.isArray(activeSug.items) || activeSug.items.length === 0) return;
+    if (!caps.can_edit && !activeSug.is_own) return;
 
+    const canDecide = !!(caps.can_edit && !activeSug.is_own);
     const canvas = document.getElementById("lukb-blocks-canvas");
 
     activeSug.items.forEach(function (item) {
@@ -424,7 +421,7 @@
         const container = target.closest(".field-group") || target.parentElement;
         if (container) {
           container.classList.add("lukb-suggestion-highlighted", "lukb-sug-modified");
-          const diffBox = buildDiffBoxElement(activeSug, item, true);
+          const diffBox = buildDiffBoxElement(activeSug, item, canDecide);
           container.appendChild(diffBox);
         }
         return;
@@ -433,16 +430,24 @@
       if (item.kind === "order" && canvas) {
         const orderCard = document.createElement("div");
         orderCard.className = "lukb-sug-order-card lukb-suggestion-highlighted";
-        orderCard.appendChild(buildDiffBoxElement(activeSug, item, true));
+        orderCard.appendChild(buildDiffBoxElement(activeSug, item, canDecide));
         canvas.insertBefore(orderCard, canvas.firstChild);
         return;
       }
 
       if (item.kind === "block" && canvas) {
+        const existingCard = canvas.querySelector('.cms-block-card[data-block-id="' + item.block_id + '"]');
+
         if (item.action === "added") {
+          if (existingCard && activeSug.is_own && state.editMode === "suggest") {
+            existingCard.classList.add("lukb-suggestion-highlighted", "lukb-sug-added");
+            const body = existingCard.querySelector(".cms-block-body") || existingCard;
+            body.insertBefore(buildDiffBoxElement(activeSug, item, false), body.firstChild);
+            return;
+          }
           const ghost = document.createElement("div");
           ghost.className = "lukb-sug-ghost-card lukb-suggestion-highlighted lukb-sug-added";
-          ghost.appendChild(buildDiffBoxElement(activeSug, item, true));
+          ghost.appendChild(buildDiffBoxElement(activeSug, item, canDecide));
           const anchor = item.anchor_prev_id
             ? canvas.querySelector('.cms-block-card[data-block-id="' + item.anchor_prev_id + '"]')
             : null;
@@ -456,11 +461,15 @@
           return;
         }
 
-        const card = canvas.querySelector('.cms-block-card[data-block-id="' + item.block_id + '"]');
-        if (card) {
-          card.classList.add("lukb-suggestion-highlighted", item.action === "deleted" ? "lukb-sug-deleted" : "lukb-sug-modified");
-          const body = card.querySelector(".cms-block-body") || card;
-          body.insertBefore(buildDiffBoxElement(activeSug, item, true), body.firstChild);
+        if (existingCard) {
+          existingCard.classList.add("lukb-suggestion-highlighted", item.action === "deleted" ? "lukb-sug-deleted" : "lukb-sug-modified");
+          const body = existingCard.querySelector(".cms-block-body") || existingCard;
+          body.insertBefore(buildDiffBoxElement(activeSug, item, canDecide), body.firstChild);
+        } else if (item.action === "deleted" && activeSug.is_own && state.editMode === "suggest") {
+          const delGhost = document.createElement("div");
+          delGhost.className = "lukb-sug-ghost-card lukb-sug-ghost-deleted lukb-suggestion-highlighted lukb-sug-deleted";
+          delGhost.appendChild(buildDiffBoxElement(activeSug, item, false));
+          canvas.appendChild(delGhost);
         }
       }
     });
