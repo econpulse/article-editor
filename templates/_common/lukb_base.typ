@@ -1816,7 +1816,7 @@
 
       // Nutze den Block-Split nur dann, wenn die Spalten dadurch harmonisch ausbalanciert sind
       // (Differenz <= 90pt) und auf die Seite passen. Andernfalls fliesst der Text über echtes #columns(2).
-      let fits-current-or-next = (avail-h > 80pt and best-max-h <= (avail-h + 10pt)) or (avail-h <= 80pt and best-max-h <= page-body-h)
+      let fits-current-or-next = (avail-h > 80pt and best-max-h <= (avail-h - 6pt)) or (avail-h <= 80pt and best-max-h <= page-body-h)
       if best-split-idx > 0 and best-diff <= 90pt and fits-current-or-next {
         if avail-h <= 80pt {
           pagebreak(weak: true)
