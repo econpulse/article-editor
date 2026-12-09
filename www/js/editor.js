@@ -831,6 +831,9 @@
 
     initSortable(canvas);
     updateFloatingSelectionBar();
+    if (typeof E.applySuggestionDecorations === "function") {
+      E.applySuggestionDecorations();
+    }
   }
 
   function initSortable(canvas) {
@@ -2535,6 +2538,10 @@
       return;
     }
 
+    if (typeof E.registerSuggestionMessageHandlers === "function") {
+      E.registerSuggestionMessageHandlers();
+    }
+
     // 1. Lädt einen kompletten Artikel in den Editor
     window.Shiny.addCustomMessageHandler("lukb_load_article", function (msg) {
       if (typeof E.resetPendingStateOnArticleLoad === "function") {
@@ -2550,8 +2557,32 @@
         state.selfSessionId = msg.self_session_id;
       }
       state.isDirty = false;
-      state.article = msg.article;
+      state.articleRole = msg.article_role || "editor";
+      state.capabilities = msg.capabilities || { can_edit: true, can_suggest: true, can_review: true };
+      state.suggestions = Array.isArray(msg.suggestions) ? msg.suggestions : [];
+      state.activeSuggestionId = null;
+      state.previewSuggestionEnabled = false;
       state.baseArticle = deepClone(msg.article);
+
+      if (!state.capabilities.can_edit && state.capabilities.can_suggest) {
+        state.editMode = "suggest";
+      } else if (!state.capabilities.can_edit && !state.capabilities.can_suggest) {
+        state.editMode = "readonly";
+      } else {
+        state.editMode = "direct";
+      }
+
+      if (state.editMode === "suggest" && msg.own_open_suggestion && msg.own_open_suggestion.proposed_article) {
+        state.ownSuggestionId = msg.own_open_suggestion.id || null;
+        state.suggestBaseArticle = deepClone(msg.own_open_suggestion.base_article || msg.article);
+        state.article = deepClone(msg.own_open_suggestion.proposed_article);
+        state.suggestComment = msg.own_open_suggestion.comment || "";
+      } else {
+        state.ownSuggestionId = (msg.own_open_suggestion && msg.own_open_suggestion.id) || null;
+        state.suggestBaseArticle = deepClone(msg.article);
+        state.article = msg.article;
+        state.suggestComment = (msg.own_open_suggestion && msg.own_open_suggestion.comment) || "";
+      }
       state.editSeq = 0;
       state.lastSavedSeq = 0;
       state.lastPreviewedSeq = 0;
@@ -2572,10 +2603,16 @@
       renderMetadataForm();
       renderBlocksCanvas();
       applyPeerFocusDecorations();
+      if (typeof E.applySuggestionDecorations === "function") {
+        E.applySuggestionDecorations();
+      }
       if (E.renderPublishSyncBanner) {
         E.renderPublishSyncBanner(msg.publish_sync || null);
       }
-      setAutosaveIndicator("saved", "Geladen & synchronisiert");
+      if (typeof E.renderEditModeBar === "function") E.renderEditModeBar();
+      if (typeof E.renderSuggestionsBanner === "function") E.renderSuggestionsBanner();
+      if (typeof E.applySuggestionDecorations === "function") E.applySuggestionDecorations();
+      setAutosaveIndicator("saved", state.editMode === "suggest" ? "Vorschlagsmodus aktiv" : "Geladen & synchronisiert");
     });
 
     // 2. Aktualisiert die Artikel-Liste in der linken Sidebar sowie den Modal-Katalog
@@ -2673,6 +2710,10 @@
           state.assetCache[k] = msg.assets[k];
         });
       }
+      if (state.editMode === "suggest") {
+        state.baseArticle = deepClone(msg.article);
+        return;
+      }
 
       const focusedBlockId = getActiveFocusedBlockId();
       const activeEl = document.activeElement;
@@ -2728,6 +2769,9 @@
         focusedBlockId
       );
       applyPeerFocusDecorations();
+      if (typeof E.applySuggestionDecorations === "function") {
+        E.applySuggestionDecorations();
+      }
       if (msg.publish_sync !== undefined && E.renderPublishSyncBanner) {
         E.renderPublishSyncBanner(msg.publish_sync);
       }
@@ -2749,6 +2793,9 @@
       state.peers = Array.isArray(msg.peers) ? msg.peers : [];
       renderPresenceBar();
       applyPeerFocusDecorations();
+      if (typeof E.applySuggestionDecorations === "function") {
+        E.applySuggestionDecorations();
+      }
     });
 
     // 3d-3f. Globale Präsenz, Artikellisten-Broadcast, Revisions-Modal & Soft-Lock-Hinweise

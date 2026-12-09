@@ -28,6 +28,7 @@ JS_MODULES = (
     "js/modules/kpi-cards.js",
     "js/modules/sidebar-modal.js",
     "js/modules/collab.js",
+    "js/modules/suggestions.js",
     "js/modules/preview-sync.js",
 )
 

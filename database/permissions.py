@@ -34,9 +34,9 @@ from database.models import (
 logger = logging.getLogger(__name__)
 
 ARTICLE_ROLE_CAPABILITIES: dict[str, frozenset[str]] = {
-    "owner": frozenset({"read", "edit", "assign", "review"}),
-    "editor": frozenset({"read", "edit"}),
-    "reviewer": frozenset({"read", "review"}),
+    "owner": frozenset({"read", "edit", "assign", "review", "suggest"}),
+    "editor": frozenset({"read", "edit", "suggest"}),
+    "reviewer": frozenset({"read", "review", "suggest"}),
     "viewer": frozenset({"read"}),
 }
 

@@ -57,8 +57,11 @@ def register_editor_handlers(
         if not isinstance(payload, dict):
             return
         aid = payload.get("article_id") or state.current_article_id.get()
-        if not aid or not await asyncio.to_thread(state.can_access_article, aid, "edit"):
-            state.notify("Keine Bearbeitungsberechtigung für diesen Artikel.", type="warning", duration=4)
+        if not aid or not (
+            await asyncio.to_thread(state.can_access_article, aid, "edit")
+            or await asyncio.to_thread(state.can_access_article, aid, "suggest")
+        ):
+            state.notify("Keine Bearbeitungs- oder Vorschlagsberechtigung für diesen Artikel.", type="warning", duration=4)
             return
         b64_str = str(payload.get("base64_data", "") or "").strip()
         if not b64_str:

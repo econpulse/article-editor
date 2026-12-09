@@ -42,7 +42,7 @@
       dot.style.backgroundColor = peer.color || "#009FE3";
 
       const name = document.createElement("span");
-      name.textContent = peer.user || "Analyst";
+      name.textContent = (peer.user || "Analyst") + (peer.edit_mode === "suggest" ? " (Vorschlag)" : "");
 
       chip.appendChild(dot);
       chip.appendChild(name);
@@ -51,9 +51,16 @@
   }
 
   function applyPeerFocusDecorations() {
-    const otherPeers = (state.peers || []).filter(function (p) {
-      return p.session_id !== state.selfSessionId && p.focused_target;
-    });
+    const isSuggestMode = state.editMode === "suggest";
+    const otherPeers = isSuggestMode
+      ? []
+      : (state.peers || []).filter(function (p) {
+          return (
+            p.session_id !== state.selfSessionId &&
+            p.focused_target &&
+            p.edit_mode !== "suggest"
+          );
+        });
 
     const peerByTarget = {};
     otherPeers.forEach(function (p) {

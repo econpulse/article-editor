@@ -321,3 +321,34 @@ class MediaUsageModel(Base):
     )
     block_id: Mapped[str] = mapped_column(Unicode(64), nullable=False, default="")
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utc_now, nullable=False)
+
+
+class ArticleSuggestionModel(Base):
+    """
+    Änderungsvorschläge (Vorschlagsmodus) von Reviewern und Co-Editoren.
+    Speichert Basis-Snapshot, vorgeschlagenen Snapshot sowie Einzelentscheidungen pro Block/Metafeld,
+    ohne den Hauptentwurf in `io_articles` vor der Annahme zu verändern.
+    """
+
+    __tablename__ = "io_article_suggestions"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    article_id: Mapped[str] = mapped_column(
+        Unicode(64), ForeignKey("io_articles.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    author_user: Mapped[str] = mapped_column(Unicode(150), nullable=False, index=True)
+    author_display_name: Mapped[str] = mapped_column(Unicode(150), nullable=False, default="")
+    base_version: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
+    base_snapshot_json: Mapped[str] = mapped_column(UnicodeText, nullable=False)
+    proposed_snapshot_json: Mapped[str] = mapped_column(UnicodeText, nullable=False)
+    comment: Mapped[str] = mapped_column(Unicode(500), nullable=False, default="")
+    status: Mapped[str] = mapped_column(
+        Unicode(32), nullable=False, default="open", index=True
+    )  # 'open' | 'partially_resolved' | 'accepted' | 'rejected' | 'withdrawn'
+    decisions_json: Mapped[str] = mapped_column(UnicodeText, nullable=False, default="{}")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utc_now, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=_utc_now, onupdate=_utc_now, nullable=False
+    )
+    resolved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    resolved_by: Mapped[str | None] = mapped_column(Unicode(150), nullable=True)

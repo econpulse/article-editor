@@ -320,6 +320,8 @@ def editor_ui(templates_list: list[dict[str, Any]] | None = None) -> ui.Tag:
             class_="publish-sync-banner",
             style="display:none;",
         ),
+        ui.div(id="lukb-edit-mode-bar", class_="edit-mode-bar", style="display:none;"),
+        ui.div(id="lukb-suggestions-banner", class_="suggestions-banner", style="display:none;"),
         document_metadata_card_ui(templates_list),
         block_toolbar_ui(),
         blocks_canvas_ui(),

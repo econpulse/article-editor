@@ -121,6 +121,16 @@
     peers: [], // Aktive Co-Autoren im selben Artikel
     activePeersByArticle: {}, // article_id -> [{session_id, user, color}]
     publishSync: null,
+    articleRole: "editor",
+    capabilities: { can_edit: true, can_suggest: true, can_review: true },
+    editMode: "direct", // "direct" | "suggest" | "readonly"
+    suggestBaseArticle: null,
+    ownSuggestionId: null,
+    suggestComment: "",
+    suggestions: [],
+    activeSuggestionId: null,
+    highlightSuggestions: true,
+    previewSuggestionEnabled: false,
     currentFocusedTarget: "",
     sidebarArticles: [],
     allArticles: [],
@@ -1161,6 +1171,7 @@
 
   function flushAutosave(createRevision, revisionNote) {
     if (!state.article) return;
+    if (state.editMode === "readonly") return;
     if (state.autosaveTimer) {
       clearTimeout(state.autosaveTimer);
       state.autosaveTimer = null;
@@ -1169,7 +1180,6 @@
       clearTimeout(previewDebounceTimer);
       previewDebounceTimer = null;
     }
-    setAutosaveIndicator("saving", "Speichert in Datenbank …");
 
     const knownAssets = Object.keys(state.assetCache || {});
     const currentMode = state.previewMode || "pdf";
@@ -1177,6 +1187,21 @@
     state.pendingSaveSeq = Math.max(state.pendingSaveSeq || 0, saveSeq);
     const previewAlreadyCurrent = state.lastPreviewedSeq === saveSeq;
 
+    if (state.editMode === "suggest") {
+      setAutosaveIndicator("saving", "Speichert Vorschlag …");
+      sendShinyEvent("lukb_save_suggestion", {
+        article_id: state.article.id,
+        client_edit_seq: saveSeq,
+        article: state.article,
+        base_article: state.suggestBaseArticle || state.baseArticle,
+        comment: state.suggestComment || "",
+        auto_preview: state.autoPreview,
+        preview_mode: currentMode,
+      });
+      return;
+    }
+
+    setAutosaveIndicator("saving", "Speichert in Datenbank …");
     sendShinyEvent("lukb_autosave_payload", {
       article_id: state.article.id,
       client_edit_seq: saveSeq,

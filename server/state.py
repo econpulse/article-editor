@@ -13,7 +13,8 @@ from typing import Any, Callable
 from shiny import Inputs, Session, reactive, ui
 
 from config import LOCAL_DEV_USER, is_connect_environment, is_technical_session_user, normalize_user_id
-from database.permissions import check_article_permission
+from database.permissions import ARTICLE_ROLE_CAPABILITIES, check_article_permission, get_user_article_role
+from database.suggestions_repo import get_own_open_suggestion_doc, list_article_suggestions_for_user
 from database.repository import (
     get_article,
     get_first_article_id,
@@ -34,6 +35,7 @@ from server.collab import (
     is_peer_auto_preview,
     register_peer,
     set_peer_article,
+    set_peer_edit_mode,
 )
 from services.renderer import render_preview_pdf_base64, render_web_html
 
@@ -408,9 +410,30 @@ class SessionState:
             a_map = collect_article_assets_map(loaded_doc)
             tickers = list_available_tickers(limit=25)
             pub_sync = get_published_sync_status(loaded_doc.id)
-            return loaded_doc, a_map, tickers, pub_sync
+            role = get_user_article_role(loaded_doc.id, uid) or "viewer"
+            caps_set = ARTICLE_ROLE_CAPABILITIES.get(role, frozenset({"read"}))
+            suggestions_list = list_article_suggestions_for_user(loaded_doc.id, uid, loaded_doc)
+            own_sug_raw = get_own_open_suggestion_doc(loaded_doc.id, uid) if "suggest" in caps_set else None
+            own_sug_payload = None
+            if own_sug_raw is not None:
+                own_sug_payload = {
+                    "id": own_sug_raw["id"],
+                    "comment": own_sug_raw["comment"],
+                    "base_article": own_sug_raw["base_doc"].model_dump(),
+                    "proposed_article": own_sug_raw["proposed_doc"].model_dump(),
+                }
+            return loaded_doc, a_map, tickers, pub_sync, role, sorted(caps_set), suggestions_list, own_sug_payload
 
-        doc, assets_map, available_tickers, publish_sync = await asyncio.to_thread(_load_doc_and_assets)
+        (
+            doc,
+            assets_map,
+            available_tickers,
+            publish_sync,
+            article_role,
+            role_caps,
+            suggestions_list,
+            own_open_suggestion,
+        ) = await asyncio.to_thread(_load_doc_and_assets)
         if self._session_closed or req_seq != self._load_seq:
             return
         if doc is None:
@@ -429,6 +452,7 @@ class SessionState:
 
         self._revoked_article_ids.discard(doc.id)
         prev_article_id = set_peer_article(self.session_id, doc.id)
+        set_peer_edit_mode(self.session_id, "suggest" if article_role == "reviewer" else "direct")
         self.sync_active_article_id(doc.id)
         self.current_doc.set(doc)
 
@@ -440,6 +464,14 @@ class SessionState:
                 "available_tickers": available_tickers,
                 "self_session_id": self.session_id,
                 "publish_sync": publish_sync,
+                "article_role": article_role,
+                "capabilities": {
+                    "can_edit": "edit" in role_caps,
+                    "can_suggest": "suggest" in role_caps,
+                    "can_review": "review" in role_caps,
+                },
+                "suggestions": suggestions_list,
+                "own_open_suggestion": own_open_suggestion,
             },
         )
         await self.send_article_list(doc.id)

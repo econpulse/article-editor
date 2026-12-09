@@ -134,6 +134,7 @@ def register_peer(
         "color": color,
         "article_id": "",
         "focused_target": "",
+        "edit_mode": "direct",
         "auto_preview": True,
         "preview_mode": "pdf",
         "sync_doc_cb": sync_doc_cb,
@@ -358,9 +359,57 @@ def get_article_peers(article_id: str) -> list[dict[str, Any]]:
                     "user": info.get("user", "Analyst"),
                     "color": info.get("color", "#009FE3"),
                     "focused_target": info.get("focused_target", ""),
+                    "edit_mode": info.get("edit_mode", "direct"),
                 }
             )
     return peers
+
+
+async def broadcast_suggestions_update(
+    article_id: str,
+    doc: ArticleDocument | None = None,
+) -> None:
+    """Sendet aktualisierte Änderungsvorschläge empfängerspezifisch (Owner/Editor: alle, Reviewer: nur eigene)."""
+    if not article_id:
+        return
+    from database.suggestions_repo import list_article_suggestions_for_user
+
+    targets = [
+        (sid, info)
+        for sid, info in list(ACTIVE_PEERS.items())
+        if info.get("article_id") == article_id and info.get("session") is not None
+    ]
+    if not targets:
+        return
+
+    cache_by_user: dict[str, list[dict[str, Any]]] = {}
+    send_tasks = []
+    for sid, info in targets:
+        uid = normalize_user_id(info.get("user"))
+        if not uid:
+            continue
+        if uid not in cache_by_user:
+            cache_by_user[uid] = await asyncio.to_thread(
+                list_article_suggestions_for_user,
+                article_id,
+                uid,
+                doc,
+            )
+        sess: Session | None = info.get("session")
+        if sess is not None:
+            send_tasks.append(
+                _safe_send_custom_message(
+                    sid,
+                    sess,
+                    "lukb_suggestions_updated",
+                    {
+                        "article_id": article_id,
+                        "suggestions": cache_by_user[uid],
+                    },
+                )
+            )
+    if send_tasks:
+        await asyncio.gather(*send_tasks, return_exceptions=True)
 
 
 async def broadcast_presence(article_id: str) -> None:
@@ -562,3 +611,11 @@ def get_peer_preview_mode(session_id: str, default: str = "pdf") -> str:
 def get_peer_user(session_id: str, fallback: str = "Analyst") -> str:
     """Liefert den Benutzernamen für eine Session."""
     return ACTIVE_PEERS.get(session_id, {}).get("user") or fallback
+
+
+def set_peer_edit_mode(session_id: str, edit_mode: str) -> str:
+    """Aktualisiert den Bearbeitungsmodus ('direct' vs. 'suggest') für eine Session."""
+    if session_id in ACTIVE_PEERS:
+        ACTIVE_PEERS[session_id]["edit_mode"] = "suggest" if edit_mode == "suggest" else "direct"
+        return ACTIVE_PEERS[session_id].get("article_id", "")
+    return ""
