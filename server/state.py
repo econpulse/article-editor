@@ -13,7 +13,12 @@ from typing import Any, Callable
 from shiny import Inputs, Session, reactive, ui
 
 from config import LOCAL_DEV_USER, is_connect_environment, is_technical_session_user, normalize_user_id
-from database.permissions import ARTICLE_ROLE_CAPABILITIES, check_article_permission, get_user_article_role
+from database.permissions import (
+    ARTICLE_ROLE_CAPABILITIES,
+    check_article_permission,
+    get_user_article_role,
+    has_multiple_collaborators,
+)
 from database.suggestions_repo import get_own_open_suggestion_doc, list_article_suggestions_for_user
 from database.repository import (
     get_article,
@@ -413,6 +418,7 @@ class SessionState:
             role = get_user_article_role(loaded_doc.id, uid) or "viewer"
             caps_set = ARTICLE_ROLE_CAPABILITIES.get(role, frozenset({"read"}))
             suggestions_list = list_article_suggestions_for_user(loaded_doc.id, uid, loaded_doc)
+            has_collaborators = has_multiple_collaborators(loaded_doc.id)
             own_sug_raw = get_own_open_suggestion_doc(loaded_doc.id, uid) if "suggest" in caps_set else None
             own_sug_payload = None
             if own_sug_raw is not None:
@@ -422,7 +428,7 @@ class SessionState:
                     "base_article": own_sug_raw["base_doc"].model_dump(),
                     "proposed_article": own_sug_raw["proposed_doc"].model_dump(),
                 }
-            return loaded_doc, a_map, tickers, pub_sync, role, sorted(caps_set), suggestions_list, own_sug_payload
+            return loaded_doc, a_map, tickers, pub_sync, role, sorted(caps_set), suggestions_list, has_collaborators, own_sug_payload
 
         (
             doc,
@@ -432,6 +438,7 @@ class SessionState:
             article_role,
             role_caps,
             suggestions_list,
+            has_collaborators,
             own_open_suggestion,
         ) = await asyncio.to_thread(_load_doc_and_assets)
         if self._session_closed or req_seq != self._load_seq:
@@ -471,6 +478,7 @@ class SessionState:
                     "can_review": "review" in role_caps,
                 },
                 "suggestions": suggestions_list,
+                "has_collaborators": has_collaborators,
                 "own_open_suggestion": own_open_suggestion,
             },
         )

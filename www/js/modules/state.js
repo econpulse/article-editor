@@ -123,6 +123,7 @@
     publishSync: null,
     articleRole: "editor",
     capabilities: { can_edit: true, can_suggest: true, can_review: true },
+    hasCollaborators: false,
     editMode: "direct", // "direct" | "suggest" | "readonly"
     suggestBaseArticle: null,
     ownSuggestionId: null,

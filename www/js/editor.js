@@ -2559,6 +2559,7 @@
       state.isDirty = false;
       state.articleRole = msg.article_role || "editor";
       state.capabilities = msg.capabilities || { can_edit: true, can_suggest: true, can_review: true };
+      state.hasCollaborators = !!msg.has_collaborators;
       state.suggestions = Array.isArray(msg.suggestions) ? msg.suggestions : [];
       state.activeSuggestionId = null;
       state.previewSuggestionEnabled = false;

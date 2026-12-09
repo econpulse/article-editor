@@ -109,6 +109,20 @@
       return;
     }
 
+    const openSuggestionsCount = (Array.isArray(state.suggestions) ? state.suggestions : []).filter(function (s) {
+      return (s.open_count || 0) > 0;
+    }).length;
+    if (
+      caps.can_edit &&
+      !state.hasCollaborators &&
+      !state.ownSuggestionId &&
+      openSuggestionsCount === 0 &&
+      state.editMode === "direct"
+    ) {
+      bar.style.display = "none";
+      return;
+    }
+
     bar.style.display = "flex";
     const left = document.createElement("div");
     left.className = "edit-mode-bar-left";
@@ -483,6 +497,9 @@
 
     window.Shiny.addCustomMessageHandler("lukb_suggestions_updated", function (msg) {
       if (!msg || !state.article || (msg.article_id && msg.article_id !== state.article.id)) return;
+      if (msg.has_collaborators !== undefined) {
+        state.hasCollaborators = !!msg.has_collaborators;
+      }
       state.suggestions = Array.isArray(msg.suggestions) ? msg.suggestions : [];
       renderEditModeBar();
       renderSuggestionsBanner();

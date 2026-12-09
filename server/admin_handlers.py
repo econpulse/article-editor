@@ -25,7 +25,11 @@ from database.permissions import (
     set_user_active_status,
     transfer_article_ownership,
 )
-from server.collab import broadcast_article_list_to_all, enforce_article_access_revoked
+from server.collab import (
+    broadcast_article_list_to_all,
+    broadcast_suggestions_update,
+    enforce_article_access_revoked,
+)
 from server.state import SessionState, guard_async_effect, guard_async_ui, safe_notify, safe_session_send
 from services.publication_service import (
     approve_article_revision,
@@ -205,6 +209,7 @@ def register_admin_handlers(
             ui.notification_show(res.get("error", "Fehler beim Zuweisen"), type="warning", duration=5)
             return
         await broadcast_article_list_to_all(exclude_session_id=state.session_id)
+        await broadcast_suggestions_update(aid)
         _bump_perm_refresh()
         ui.notification_show(f"Zugriff für {res['user_id']} gespeichert ({role}).", type="message", duration=3)
 
@@ -225,6 +230,7 @@ def register_admin_handlers(
             return
         await enforce_article_access_revoked(aid, target_uid)
         await broadcast_article_list_to_all(exclude_session_id=state.session_id)
+        await broadcast_suggestions_update(aid)
         _bump_perm_refresh()
         ui.notification_show(f"Zugriff für {target_uid} entzogen.", type="message", duration=3)
 
@@ -380,6 +386,7 @@ def register_admin_handlers(
             ui.notification_show(res.get("error", "Fehler beim Speichern"), type="warning", duration=5)
             return
         await broadcast_article_list_to_all(exclude_session_id=state.session_id)
+        await broadcast_suggestions_update(aid)
         _bump_perm_refresh()
         ui.notification_show(f"Zugriff für {res['user_id']} gespeichert ({role}).", type="message", duration=3)
 
@@ -400,6 +407,7 @@ def register_admin_handlers(
             return
         await enforce_article_access_revoked(aid, target_uid)
         await broadcast_article_list_to_all(exclude_session_id=state.session_id)
+        await broadcast_suggestions_update(aid)
         _bump_perm_refresh()
         doc = state.current_doc.get()
         if not (doc and doc.id == aid and state.current_user_id != normalize_user_id(target_uid)):

@@ -13,7 +13,13 @@ from sqlalchemy import select
 
 from database.connection import get_db_session
 from database.models import ArticleSuggestionModel, AuditLogModel
-from database.permissions import ARTICLE_ROLE_CAPABILITIES, check_article_permission, grant_article_permission
+from database.permissions import (
+    ARTICLE_ROLE_CAPABILITIES,
+    check_article_permission,
+    grant_article_permission,
+    has_multiple_collaborators,
+    revoke_article_permission,
+)
 from database.repository import get_article, init_db_and_seed, save_article
 from database.suggestions_repo import (
     build_suggestion_preview_doc,
@@ -44,6 +50,29 @@ def _make_sample_article(article_id: str) -> ArticleDocument:
             {"id": "blk_p2", "type": "richtext", "html": "<p>Zweiter Absatz zum Löschen.</p>"},
         ],
     )
+
+
+def test_has_multiple_collaborators_ignores_viewers() -> None:
+    init_db_and_seed()
+    aid = f"art_solo_{uuid.uuid4().hex[:8]}"
+    owner_u = f"owner.{uuid.uuid4().hex[:5]}@lukb.ch"
+    viewer_u = f"viewer.{uuid.uuid4().hex[:5]}@lukb.ch"
+    reviewer_u = f"rev.{uuid.uuid4().hex[:5]}@lukb.ch"
+
+    save_article(_make_sample_article(aid), user=owner_u)
+    grant_article_permission(aid, owner_u, "owner", actor_user="system", allow_system=True)
+    assert has_multiple_collaborators(aid) is False
+
+    # Ein reiner Viewer zählt nicht als Bearbeiter/Prüfer
+    grant_article_permission(aid, viewer_u, "viewer", actor_user=owner_u)
+    assert has_multiple_collaborators(aid) is False
+
+    # Sobald ein Reviewer oder Editor hinzukommt -> True
+    grant_article_permission(aid, reviewer_u, "reviewer", actor_user=owner_u)
+    assert has_multiple_collaborators(aid) is True
+
+    revoke_article_permission(aid, reviewer_u, actor_user=owner_u)
+    assert has_multiple_collaborators(aid) is False
 
 
 def test_role_capabilities_include_suggest() -> None:
@@ -84,6 +113,7 @@ def test_suggestion_visibility_and_selective_accept_reject() -> None:
 
     assert check_article_permission(aid, rev_a, "suggest") is True
     assert check_article_permission(aid, rev_a, "edit") is False
+    assert has_multiple_collaborators(aid) is True
 
     # Reviewer A schlägt Metadaten-Änderung, Text-Änderung, Block-Löschung und neuen Block vor
     prop_a = base_doc.model_copy(deep=True)

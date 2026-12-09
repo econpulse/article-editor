@@ -13,7 +13,7 @@ from typing import Any
 from shiny import Session
 
 from config import normalize_user_id
-from database.permissions import check_article_permission, get_accessible_article_ids
+from database.permissions import check_article_permission, get_accessible_article_ids, has_multiple_collaborators
 from database.repository import get_assets_by_ids, list_articles
 from schemas.article import ArticleDocument
 from services.renderer import render_block_chart_svg, render_preview_pdf_base64, render_web_html
@@ -383,6 +383,7 @@ async def broadcast_suggestions_update(
         return
 
     cache_by_user: dict[str, list[dict[str, Any]]] = {}
+    has_collaborators = await asyncio.to_thread(has_multiple_collaborators, article_id)
     send_tasks = []
     for sid, info in targets:
         uid = normalize_user_id(info.get("user"))
@@ -405,6 +406,7 @@ async def broadcast_suggestions_update(
                     {
                         "article_id": article_id,
                         "suggestions": cache_by_user[uid],
+                        "has_collaborators": has_collaborators,
                     },
                 )
             )

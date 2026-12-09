@@ -145,6 +145,20 @@ def get_accessible_article_ids(user_id: str | None) -> set[str]:
         return {str(aid) for aid in rows if aid}
 
 
+def has_multiple_collaborators(article_id: str) -> bool:
+    """True, wenn dem Artikel mindestens 2 Personen mit aktiver Rolle (owner/editor/reviewer) zugewiesen sind."""
+    if not article_id:
+        return False
+    with get_db_session() as session:
+        cnt = session.scalar(
+            select(func.count(ArticlePermissionModel.id)).where(
+                ArticlePermissionModel.article_id == article_id,
+                ArticlePermissionModel.role.in_(("owner", "editor", "reviewer")),
+            )
+        )
+        return int(cnt or 0) >= 2
+
+
 def list_article_permissions(article_id: str) -> list[dict[str, Any]]:
     """Listet alle Benutzer-Zuordnungen eines Artikels inkl. Alias/Anzeigename."""
     if not article_id:
