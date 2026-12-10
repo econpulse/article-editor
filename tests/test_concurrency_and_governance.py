@@ -236,3 +236,34 @@ def test_global_presence_and_block_lock_transfer():
     assert ACTIVE_PEERS["s1"]["focused_target"] == ""
     assert ACTIVE_PEERS["s2"]["focused_target"] == "blk_42"
     ACTIVE_PEERS.clear()
+
+
+def test_peer_idle_presence_and_lock_reset():
+    from server.collab import get_article_peers
+
+    ACTIVE_PEERS.clear()
+    register_peer("s1", None, "Anna", "#009FE3", lambda d: None)
+    set_peer_article("s1", "art_1")
+    set_peer_focus("s1", "blk_10", is_idle=False)
+
+    peers = get_article_peers("art_1")
+    assert len(peers) == 1
+    assert peers[0]["focused_target"] == "blk_10"
+    assert peers[0]["is_idle"] is False
+
+    # Nach 2 Min Inaktivität: is_idle=True, Fokus noch gehalten
+    set_peer_focus("s1", "blk_10", is_idle=True)
+    peers = get_article_peers("art_1")
+    assert peers[0]["is_idle"] is True
+    assert peers[0]["focused_target"] == "blk_10"
+
+    # Nach 5 Min Inaktivität bzw. Tab-Wechsel: Fokus freigegeben
+    set_peer_focus("s1", "", is_idle=True)
+    peers = get_article_peers("art_1")
+    assert peers[0]["is_idle"] is True
+    assert peers[0]["focused_target"] == ""
+
+    # Artikelwechsel setzt is_idle zurück
+    set_peer_article("s1", "art_2")
+    assert ACTIVE_PEERS["s1"]["is_idle"] is False
+    ACTIVE_PEERS.clear()

@@ -133,6 +133,7 @@
     highlightSuggestions: true,
     previewSuggestionEnabled: false,
     currentFocusedTarget: "",
+    isIdle: false,
     sidebarArticles: [],
     allArticles: [],
     activeArticleId: "",
@@ -1006,13 +1007,17 @@
     return card && card.dataset && card.dataset.blockId ? card.dataset.blockId : "";
   }
 
-  function notifyFocusTarget(targetId) {
-    if (state.currentFocusedTarget === targetId) return;
-    state.currentFocusedTarget = targetId;
+  function notifyFocusTarget(targetId, options) {
+    const opts = options && typeof options === "object" ? options : {};
+    const nextTarget = targetId || "";
+    const nextIdle = typeof opts.idle === "boolean" ? opts.idle : Boolean(state.isIdle);
+    if (state.currentFocusedTarget === nextTarget && Boolean(state.isIdle) === nextIdle) return;
+    state.currentFocusedTarget = nextTarget;
+    state.isIdle = nextIdle;
     if (window.Shiny && window.Shiny.setInputValue) {
       window.Shiny.setInputValue(
         "lukb_collab_focus",
-        { target: targetId, ts: Date.now() },
+        { target: nextTarget, idle: nextIdle, ts: Date.now() },
         { priority: "event" }
       );
     }
@@ -1286,7 +1291,9 @@
     } else {
       state.isDirty = false;
       state.lastSavedSeq = state.editSeq;
-      state.pendingSaveSeq = null;
+      state.currentFocusedTarget = "";
+    state.isIdle = false;
+    state.pendingSaveSeq = null;
       const suffix = msg.merged ? " (mit Co-Autor zusammengeführt)" : "";
       setAutosaveIndicator("saved", "Gespeichert um " + (msg.saved_at || "") + suffix);
       for (let i = saveAckWaiters.length - 1; i >= 0; i--) {
@@ -1921,6 +1928,8 @@
       });
       state.customChartTimers = {};
     }
+    state.currentFocusedTarget = "";
+    state.isIdle = false;
     state.pendingSaveSeq = null;
     while (saveAckWaiters.length > 0) {
       const waiter = saveAckWaiters.pop();

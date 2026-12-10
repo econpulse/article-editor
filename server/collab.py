@@ -134,6 +134,7 @@ def register_peer(
         "color": color,
         "article_id": "",
         "focused_target": "",
+        "is_idle": False,
         "edit_mode": "direct",
         "auto_preview": True,
         "preview_mode": "pdf",
@@ -343,6 +344,7 @@ async def transfer_block_lock(requester_session_id: str, block_id: str) -> None:
                 )
 
     req_info["focused_target"] = block_id
+    req_info["is_idle"] = False
     await broadcast_presence(article_id)
 
 
@@ -359,6 +361,7 @@ def get_article_peers(article_id: str) -> list[dict[str, Any]]:
                     "user": info.get("user", "Analyst"),
                     "color": info.get("color", "#009FE3"),
                     "focused_target": info.get("focused_target", ""),
+                    "is_idle": bool(info.get("is_idle", False)),
                     "edit_mode": info.get("edit_mode", "direct"),
                 }
             )
@@ -575,13 +578,21 @@ def set_peer_article(session_id: str, article_id: str) -> str:
     if session_id in ACTIVE_PEERS:
         ACTIVE_PEERS[session_id]["article_id"] = article_id
         ACTIVE_PEERS[session_id]["focused_target"] = ""
+        ACTIVE_PEERS[session_id]["is_idle"] = False
     return prev_article_id
 
 
-def set_peer_focus(session_id: str, focused_target: str, user: str | None = None) -> str:
-    """Aktualisiert das aktive Fokus-Feld (Cursor) und optional den Benutzernamen."""
+def set_peer_focus(
+    session_id: str,
+    focused_target: str,
+    user: str | None = None,
+    is_idle: bool | None = None,
+) -> str:
+    """Aktualisiert das aktive Fokus-Feld (Cursor), optional den Benutzernamen und den Inaktivitätsstatus."""
     if session_id in ACTIVE_PEERS:
         ACTIVE_PEERS[session_id]["focused_target"] = focused_target
+        if is_idle is not None:
+            ACTIVE_PEERS[session_id]["is_idle"] = bool(is_idle)
         if user:
             ACTIVE_PEERS[session_id]["user"] = user
         return ACTIVE_PEERS[session_id].get("article_id", "")

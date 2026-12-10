@@ -33,16 +33,20 @@
 
     otherPeers.forEach(function (peer) {
       const chip = document.createElement("span");
-      chip.className = "collab-peer-chip";
+      chip.className = "collab-peer-chip" + (peer.is_idle ? " is-idle" : "");
       chip.style.borderColor = peer.color || "#009FE3";
-      chip.title = peer.user + " arbeitet ebenfalls an diesem Artikel";
+      chip.title = peer.is_idle
+        ? (peer.user || "Analyst") + " ist aktuell inaktiv (> 2 Min.)"
+        : (peer.user || "Analyst") + " arbeitet ebenfalls an diesem Artikel";
 
       const dot = document.createElement("span");
       dot.className = "collab-peer-dot";
       dot.style.backgroundColor = peer.color || "#009FE3";
 
       const name = document.createElement("span");
-      name.textContent = (peer.user || "Analyst") + (peer.edit_mode === "suggest" ? " (Vorschlag)" : "");
+      const modeSuffix = peer.edit_mode === "suggest" ? " (Vorschlag)" : "";
+      const idleSuffix = peer.is_idle ? " (inaktiv)" : "";
+      name.textContent = (peer.user || "Analyst") + modeSuffix + idleSuffix;
 
       chip.appendChild(dot);
       chip.appendChild(name);
@@ -228,37 +232,167 @@
 
   window.lukbCloseRevisionsModal = closeRevisionsModal;
 
+  const TAB_BLUR_GRACE_MS = 8000;
+  const IDLE_PRESENCE_MS = 2 * 60 * 1000;
+  const IDLE_LOCK_TIMEOUT_MS = 5 * 60 * 1000;
+
+  function resolveDomFocusTarget(pane) {
+    const active = document.activeElement;
+    if (!active) return "";
+    const kpiPop = active.closest ? active.closest(".kpi-icon-picker-popover[data-owner-block-id]") : null;
+    if (kpiPop && kpiPop.dataset && kpiPop.dataset.ownerBlockId) {
+      return kpiPop.dataset.ownerBlockId;
+    }
+    if (!pane || !pane.contains(active)) return "";
+    const blockCard = active.closest ? active.closest(".cms-block-card") : null;
+    if (blockCard && blockCard.dataset && blockCard.dataset.blockId) {
+      if (blockCard.dataset.peerLocked === "1") return "";
+      return blockCard.dataset.blockId;
+    }
+    if (active.id && active.id.startsWith("meta-")) {
+      return active.id;
+    }
+    return "";
+  }
+
   function bindFocusTrackingListeners() {
     const pane = document.querySelector(".cms-editor-pane");
     if (!pane) return;
 
+    let tabHideGraceTimer = null;
+    let idleMarkTimer = null;
+    let idleLockTimer = null;
+    let lastActivityResetAt = 0;
+    let focusReleasedByTabHide = false;
+    let focusReleasedByIdle = false;
+
+    function scheduleIdleTimers() {
+      if (idleMarkTimer) clearTimeout(idleMarkTimer);
+      if (idleLockTimer) clearTimeout(idleLockTimer);
+
+      idleMarkTimer = setTimeout(function () {
+        if (!state.article) return;
+        notifyFocusTarget(state.currentFocusedTarget, { idle: true });
+      }, IDLE_PRESENCE_MS);
+
+      idleLockTimer = setTimeout(function () {
+        if (!state.article) return;
+        if (state.currentFocusedTarget) {
+          focusReleasedByIdle = true;
+        }
+        notifyFocusTarget("", { idle: true });
+      }, IDLE_LOCK_TIMEOUT_MS);
+    }
+
+    function recordActivity(force) {
+      const now = Date.now();
+      if (!force && !state.isIdle && !focusReleasedByIdle && now - lastActivityResetAt < 1000) {
+        return;
+      }
+      lastActivityResetAt = now;
+      scheduleIdleTimers();
+
+      if (state.isIdle || focusReleasedByIdle) {
+        const shouldRestore = focusReleasedByIdle;
+        focusReleasedByIdle = false;
+        const restoredTarget = shouldRestore ? resolveDomFocusTarget(pane) : state.currentFocusedTarget;
+        notifyFocusTarget(restoredTarget, { idle: false });
+      }
+    }
+
+    function scheduleTabHideRelease() {
+      if (tabHideGraceTimer) return;
+      tabHideGraceTimer = setTimeout(function () {
+        tabHideGraceTimer = null;
+        if (!document.hidden && document.hasFocus()) return;
+        if (state.currentFocusedTarget) {
+          focusReleasedByTabHide = true;
+          notifyFocusTarget("", { idle: state.isIdle });
+        }
+      }, TAB_BLUR_GRACE_MS);
+    }
+
+    function handleTabReturn() {
+      if (tabHideGraceTimer) {
+        clearTimeout(tabHideGraceTimer);
+        tabHideGraceTimer = null;
+      }
+      const hadTabRelease = focusReleasedByTabHide;
+      focusReleasedByTabHide = false;
+      recordActivity(true);
+      if (hadTabRelease && !state.currentFocusedTarget) {
+        const domTarget = resolveDomFocusTarget(pane);
+        if (domTarget) {
+          notifyFocusTarget(domTarget, { idle: false });
+        }
+      }
+    }
+
     pane.addEventListener("focusin", function (e) {
+      focusReleasedByTabHide = false;
+      focusReleasedByIdle = false;
+      recordActivity(true);
       const target = e.target;
       if (!target) return;
       const blockCard = target.closest(".cms-block-card");
       if (blockCard && blockCard.dataset.blockId) {
-        notifyFocusTarget(blockCard.dataset.blockId);
+        if (blockCard.dataset.peerLocked === "1") return;
+        notifyFocusTarget(blockCard.dataset.blockId, { idle: false });
         return;
       }
       if (target.id && target.id.startsWith("meta-")) {
-        notifyFocusTarget(target.id);
+        notifyFocusTarget(target.id, { idle: false });
         return;
       }
     });
 
     pane.addEventListener("focusout", function () {
       setTimeout(function () {
+        // Tab-/Fensterwechsel nicht als DOM-Focusout behandeln (wird über Grace-Timer gesteuert)
+        if (document.hidden) return;
         const active = document.activeElement;
         const kpiPop = active && active.closest ? active.closest(".kpi-icon-picker-popover[data-owner-block-id]") : null;
         if (kpiPop && kpiPop.dataset && kpiPop.dataset.ownerBlockId) {
-          notifyFocusTarget(kpiPop.dataset.ownerBlockId);
+          notifyFocusTarget(kpiPop.dataset.ownerBlockId, { idle: state.isIdle });
           return;
         }
         if (!active || !pane.contains(active)) {
-          notifyFocusTarget("");
+          focusReleasedByTabHide = false;
+          focusReleasedByIdle = false;
+          notifyFocusTarget("", { idle: state.isIdle });
         }
       }, 120);
     });
+
+    ["keydown", "input", "pointerdown", "mousedown"].forEach(function (evName) {
+      document.addEventListener(
+        evName,
+        function () {
+          if (!document.hidden) {
+            recordActivity(false);
+          }
+        },
+        { passive: true }
+      );
+    });
+
+    document.addEventListener("visibilitychange", function () {
+      if (document.hidden) {
+        scheduleTabHideRelease();
+      } else {
+        handleTabReturn();
+      }
+    });
+
+    window.addEventListener("blur", function () {
+      scheduleTabHideRelease();
+    });
+
+    window.addEventListener("focus", function () {
+      handleTabReturn();
+    });
+
+    scheduleIdleTimers();
   }
 
   function bindDropdownListeners() {

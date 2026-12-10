@@ -109,7 +109,9 @@ def register_editor_handlers(
         if not cur_aid or not await asyncio.to_thread(state.can_access_article, cur_aid, "read"):
             return
         target = str(payload.get("target", ""))
-        aid = set_peer_focus(state.session_id, target)
+        raw_idle = payload.get("idle")
+        is_idle = bool(raw_idle) if raw_idle is not None else None
+        aid = set_peer_focus(state.session_id, target, is_idle=is_idle)
         if aid:
             await broadcast_presence(aid)
 
