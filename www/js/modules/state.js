@@ -1390,6 +1390,34 @@
         full_position: "auto",
       };
     }
+    if (type === "map") {
+      return {
+        id: uid("blk"),
+        type: "map",
+        title: "Fokusregion Europa",
+        subtitle: "Länder- und Grenzübersicht",
+        source: "Quelle: Luzerner Kantonalbank, Natural Earth",
+        asset_id: "",
+        chart_height_mm: 80,
+        layout: "column",
+        full_position: "auto",
+        map_config: {
+          projection: "natural_earth",
+          color_preset: "lukb_berry_blue",
+          viewport_height: 416,
+          show_labels: true,
+          show_cities: true,
+          show_oceans: true,
+          show_water_features: true,
+          show_relief: true,
+          relief_alpha: 0.35,
+          highlighted_countries: [],
+          k: 3.4,
+          tx: null,
+          ty: null,
+        },
+      };
+    }
     if (type === "db_chart") {
       return {
         id: uid("blk"),
@@ -1645,6 +1673,8 @@
         return "Text-Absatz";
       case "figure":
         return "Grafik-Container (Upload)";
+      case "map":
+        return "Karte (Offline-Vektor)";
       case "db_chart":
         return "DB-Chart (Zeitreihe aus ts_db)";
       case "custom_chart":
@@ -1704,6 +1734,7 @@
         { type: "db_chart", label: "DB-Chart (Zeitreihe)", icon: "📈" },
         { type: "custom_chart", label: "Daten-Chart (Excel / TSV)", icon: "📊" },
         { type: "figure", label: "Grafik-Upload", icon: "🖼" },
+        { type: "map", label: "Karte (Offline-Vektor)", icon: "🗺️" },
         { type: "table", label: "Tabelle (Excel)", icon: "📋" },
         { type: "media_text", label: "Media & Text (Kombi)", icon: "📰" },
         { type: "kpi_cards", label: "KPI-Karten (Dashboard)", icon: "💠" },

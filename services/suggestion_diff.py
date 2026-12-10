@@ -42,6 +42,7 @@ BLOCK_TYPE_LABELS: dict[str, str] = {
     "heading": "Überschrift",
     "richtext": "Text-Absatz",
     "figure": "Grafik",
+    "map": "Karte",
     "db_chart": "DB-Chart",
     "custom_chart": "Daten-Chart",
     "table": "Tabelle",
@@ -170,7 +171,7 @@ def _summarize_block_changes(old_blk: dict[str, Any], new_blk: dict[str, Any]) -
                 details.append(f"{lbl} geändert")
         if not details:
             details.append("Chart-Konfiguration angepasst")
-    elif btype == "figure":
+    elif btype in ("figure", "map"):
         if old_blk.get("asset_id") != new_blk.get("asset_id"):
             details.append("Grafik-Datei ausgetauscht")
         if old_blk.get("caption", "") != new_blk.get("caption", ""):
@@ -198,7 +199,7 @@ def _block_preview_text(blk: dict[str, Any]) -> str:
         return txt[:180] + ("…" if len(txt) > 180 else "")
     if btype == "quote":
         return str(blk.get("text") or "")[:180]
-    if btype in ("table", "db_chart", "custom_chart", "figure", "glossary", "footnotes", "publications"):
+    if btype in ("table", "db_chart", "custom_chart", "figure", "map", "glossary", "footnotes", "publications"):
         return str(blk.get("title") or blk.get("caption") or BLOCK_TYPE_LABELS.get(btype, btype))
     return BLOCK_TYPE_LABELS.get(btype, btype)
 

@@ -73,7 +73,7 @@ def collect_article_assets_map(
     needed_figure_aids: set[str] = set()
     for blk in doc.blocks:
         btype = blk.get("type")
-        if btype == "figure":
+        if btype in ("figure", "map"):
             aid = blk.get("asset_id", "")
             if aid and (known_set is None or aid not in known_set):
                 needed_figure_aids.add(aid)
@@ -88,7 +88,7 @@ def collect_article_assets_map(
     assets_map: dict[str, str] = {}
 
     def _add_asset_for_item(target_blk: dict[str, Any], btype: str, fallback_chart_id: str) -> None:
-        if btype == "figure":
+        if btype in ("figure", "map"):
             aid = target_blk.get("asset_id", "")
             if aid and (known_set is None or aid not in known_set) and aid not in assets_map:
                 rec = asset_records.get(aid)
@@ -109,7 +109,7 @@ def collect_article_assets_map(
 
     for blk in doc.blocks:
         btype = blk.get("type")
-        if btype in ("figure", "db_chart", "custom_chart"):
+        if btype in ("figure", "map", "db_chart", "custom_chart"):
             _add_asset_for_item(blk, btype, blk.get("id", ""))
         elif btype == "media_text":
             media = blk.get("media")

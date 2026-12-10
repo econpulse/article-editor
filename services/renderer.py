@@ -323,7 +323,7 @@ def _reorder_blocks_for_anchors(blocks: list[dict[str, Any]]) -> list[dict[str, 
     has_anchors = any(
         isinstance(b, dict)
         and b.get("anchor_to")
-        and b.get("type") in ("figure", "db_chart", "custom_chart", "table", "media_text")
+        and b.get("type") in ("figure", "map", "db_chart", "custom_chart", "table", "media_text")
         and b.get("layout", "column") == "column"
         for b in blocks
     )
@@ -340,7 +340,7 @@ def _reorder_blocks_for_anchors(blocks: list[dict[str, Any]]) -> list[dict[str, 
             continue
         aid = blk.get("anchor_to")
         is_margin = (
-            blk.get("type") in ("figure", "db_chart", "custom_chart", "table", "media_text")
+            blk.get("type") in ("figure", "map", "db_chart", "custom_chart", "table", "media_text")
             and blk.get("layout", "column") == "column"
         )
         if is_margin and aid and aid in known_ids and aid != blk.get("id"):
@@ -366,7 +366,7 @@ def _bind_block_plain_text_units(blk: dict[str, Any]) -> None:
     elif btype == "callout":
         if blk.get("title"):
             blk["title"] = bind_number_units(str(blk["title"]))
-    elif btype in ("figure", "db_chart", "custom_chart"):
+    elif btype in ("figure", "map", "db_chart", "custom_chart"):
         for key in ("title", "subtitle", "source"):
             if blk.get(key):
                 blk[key] = bind_number_units(str(blk[key]))
@@ -483,7 +483,7 @@ def _fetch_doc_asset_records(
     """Lädt alle in `figure`- und `media_text`-Blöcken referenzierten Asset-Datensätze gebündelt aus der DB."""
     figure_aids: set[str] = set()
     for blk in blocks:
-        if blk.get("type") == "figure" and blk.get("asset_id"):
+        if blk.get("type") in ("figure", "map") and blk.get("asset_id"):
             figure_aids.add(blk["asset_id"])
         elif blk.get("type") == "media_text":
             media = blk.get("media")
@@ -650,7 +650,7 @@ def _prepare_typst_payload(
         elif btype in ("richtext", "callout"):
             bcopy["typst_markup"] = html_to_typst(blk.get("html", ""))
 
-        elif btype == "figure":
+        elif btype in ("figure", "map"):
             bcopy["resolved_image"] = _materialize_figure_asset(work_dir, blk.get("asset_id", ""), asset_cache)
 
         elif btype in ("db_chart", "custom_chart"):
@@ -1050,7 +1050,7 @@ def render_web_html(doc: ArticleDocument) -> str:
                     for k, v in list(row.items()):
                         if isinstance(v, str) and v:
                             row[k] = bind_number_units(v)
-        elif blk.get("type") == "figure":
+        elif blk.get("type") in ("figure", "map"):
             blk["data_uri"] = _resolve_figure_data_uri(blk.get("asset_id", ""), asset_records, asset_uri_cache)
         elif blk.get("type") in ("db_chart", "custom_chart"):
             blk["data_uri"] = _render_chart_data_uri(blk, doc.metadata.publication_date)
@@ -1492,7 +1492,7 @@ def render_docx_bytes(doc_model: ArticleDocument) -> bytes:
             _render_richtext_into_docx(cell, blk.get("html", ""), footnote_collector=docx_inline_footnotes)
             container.add_paragraph().paragraph_format.space_after = Pt(4)
 
-        elif btype in ("figure", "db_chart", "custom_chart"):
+        elif btype in ("figure", "map", "db_chart", "custom_chart"):
             g_title = blk.get("title", "").strip()
             if g_title:
                 pt = container.add_paragraph()

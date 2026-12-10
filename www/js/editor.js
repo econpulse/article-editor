@@ -872,7 +872,7 @@
     });
   }
 
-  const MARGIN_BLOCK_TYPES = new Set(["figure", "db_chart", "custom_chart", "table", "media_text", "kpi_cards"]);
+  const MARGIN_BLOCK_TYPES = new Set(["figure", "map", "db_chart", "custom_chart", "table", "media_text", "kpi_cards"]);
   function isMarginColumnBlock(b) { return !!(b && MARGIN_BLOCK_TYPES.has(b.type) && (b.layout || "column") === "column"); }
 
   function updateCardAnchorBadges(card, blk, anchorCountMap) {
@@ -1306,6 +1306,7 @@
       richtext: buildRichTextBlockBody,
       callout: buildCalloutBlockBody,
       figure: buildFigureBlockBody,
+      map: E.buildMapBlockBody,
       db_chart: buildDbChartBlockBody,
       custom_chart: buildCustomChartBlockBody,
       table: buildTableBlockBody,

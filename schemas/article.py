@@ -372,6 +372,46 @@ class FigureBlock(MarginAnchorBlockBase):
         return "proportional"
 
 
+class MapBlock(MarginAnchorBlockBase):
+    id: str = Field(default_factory=_new_block_id)
+    type: Literal["map"] = "map"
+    title: str = Field(default="", description="Kartentitel")
+    subtitle: str = Field(default="", description="Karten-Untertitel")
+    source: str = Field(default="Quelle: Luzerner Kantonalbank, Natural Earth", description="Quellenangabe")
+    asset_id: str = Field(default="", description="UUID des generierten Karten-SVGs in der DB")
+    chart_height_mm: int = Field(
+        default=80,
+        description="Höhe der Karte im PDF/Web in Millimeter (2mm-Schritte, Default: 80mm)",
+    )
+    map_config: dict[str, Any] = Field(
+        default_factory=lambda: {
+            "center_lon": 8.2,
+            "center_lat": 46.8,
+            "zoom": 3.5,
+            "projection": "natural_earth",
+            "viewport_height": 416,
+            "color_preset": "lukb_berry_blue",
+            "show_labels": True,
+            "show_cities": True,
+            "show_oceans": True,
+            "show_water_features": True,
+            "show_relief": True,
+            "relief_alpha": 0.35,
+            "highlighted_countries": [],
+        },
+        description="Interaktive Karten-Konfiguration (Ausschnitt, Projektion, Farben, Labels)",
+    )
+
+    @field_validator("chart_height_mm", mode="before")
+    @classmethod
+    def validate_chart_height_mm(cls, v: Any) -> int:
+        try:
+            val = int(round(float(v)))
+        except (ValueError, TypeError):
+            val = 80
+        return max(20, min(100, val))
+
+
 ChartSeriesType = Literal["line", "step", "dot", "area", "bar", "stacked_bar"]
 ChartLineStyle = Literal["solid", "dashed"]
 
@@ -1240,6 +1280,7 @@ ContentBlock = Union[
     HeadingBlock,
     RichTextBlock,
     FigureBlock,
+    MapBlock,
     DbChartBlock,
     TableBlock,
     CalloutBlock,
@@ -1264,6 +1305,7 @@ _KNOWN_BLOCK_TYPES = {
     "heading",
     "richtext",
     "figure",
+    "map",
     "db_chart",
     "custom_chart",
     "table",

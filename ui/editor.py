@@ -22,6 +22,12 @@ TOOLBAR_BLOCKS: list[BlockButtonDef] = [
     BlockButtonDef("richtext", "+ Text-Absatz"),
     BlockButtonDef("figure", "+ Grafik (Upload)"),
     BlockButtonDef(
+        "map",
+        "+ Karte (Offline-Map)",
+        title="Interaktive Vektor-Karte (Natural Earth, Offline, Deutsch) mit Maus-Zoom & Pan",
+        style="border-color:#009FE3;background:#F0F9FF;color:#002855;",
+    ),
+    BlockButtonDef(
         "db_chart",
         "+ DB-Chart (Zeitreihe)",
         title="Zeitreihen-Diagramm direkt aus der MSSQL-Tabelle ts_db erstellen (max. 5 Ticker)",

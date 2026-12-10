@@ -3847,3 +3847,264 @@ table.cms-grid-editor td.is-db-bound.is-db-na .table-db-cell-badge {
   border: 2px dashed #EF4444;
   background: #FEF2F2;
 }
+
+
+/* Interactive Offline Map Widget */
+.map-widget-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+  padding: 8px 10px;
+  background: #F4F7FA;
+  border: 1px solid #D6DEE8;
+  border-radius: var(--radius-sm);
+  margin: 8px 0 6px 0;
+}
+
+.map-toolbar-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.map-toolbar-label {
+  font-size: 11.5px;
+  font-weight: 500;
+  color: #475569;
+  white-space: nowrap;
+}
+
+.map-toolbar-select {
+  font-size: 12px;
+  padding: 3px 7px;
+  height: 28px;
+}
+
+.map-toolbar-checks {
+  gap: 10px;
+}
+
+.map-check-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 12px;
+  color: #1E293B;
+  cursor: pointer;
+  user-select: none;
+}
+
+.map-widget-frame {
+  border: 1.5px solid #B8C7D9;
+  border-radius: var(--radius-md);
+  overflow: hidden;
+  background: #EAF3FA;
+  margin-bottom: 10px;
+  box-shadow: inset 0 1px 2px rgba(0, 40, 85, 0.04);
+}
+
+.map-widget-viewport {
+  position: relative;
+  width: 100%;
+  min-height: 180px;
+  max-height: 720px;
+  overflow: hidden;
+  cursor: grab;
+  user-select: none;
+}
+
+.map-widget-viewport:active {
+  cursor: grabbing;
+}
+
+.map-widget-svg {
+  width: 100%;
+  height: 100%;
+  display: block;
+}
+
+.map-zoom-controls {
+  position: absolute;
+  top: 10px;
+  right: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  z-index: 5;
+}
+
+.map-zoom-btn {
+  width: 28px;
+  height: 28px;
+  border: 1px solid #CBD5E1;
+  background: rgba(255, 255, 255, 0.94);
+  color: #002855;
+  border-radius: 4px;
+  font-size: 15px;
+  font-weight: 600;
+  line-height: 1;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.12);
+}
+
+.map-zoom-btn:hover {
+  background: #F0F9FF;
+  border-color: #009FE3;
+}
+
+.map-zoom-reset {
+  font-size: 13px;
+}
+
+.map-hint-badge {
+  position: absolute;
+  bottom: 8px;
+  left: 10px;
+  background: rgba(255, 255, 255, 0.88);
+  color: #475569;
+  font-size: 11px;
+  padding: 3px 8px;
+  border-radius: 4px;
+  border: 1px solid rgba(203, 213, 225, 0.8);
+  pointer-events: none;
+  z-index: 4;
+}
+
+.map-status-badge {
+  position: absolute;
+  bottom: 8px;
+  right: 10px;
+  background: rgba(0, 40, 85, 0.84);
+  color: #FFFFFF;
+  font-size: 11px;
+  padding: 3px 8px;
+  border-radius: 4px;
+  pointer-events: none;
+  z-index: 4;
+}
+
+.map-resize-handle {
+  height: 18px;
+  background: #E2E8F0;
+  border-top: 1px solid #CBD5E1;
+  cursor: ns-resize;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  user-select: none;
+}
+
+.map-resize-handle:hover {
+  background: #D5E3F0;
+}
+
+.map-resize-grip {
+  width: 36px;
+  height: 4px;
+  border-radius: 2px;
+  background: #64748B;
+}
+
+.map-resize-dim {
+  font-size: 10.5px;
+  color: #475569;
+  font-variant-numeric: tabular-nums;
+}
+
+.map-marker-add-btn {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 12px;
+  font-weight: 500;
+  padding: 4px 10px;
+  border-radius: 4px;
+  border: 1px solid #B8C7D9;
+  background: #FFFFFF;
+  color: #002855;
+  cursor: pointer;
+}
+
+.map-marker-add-btn:hover {
+  background: #F0F9FF;
+  border-color: #009FE3;
+}
+
+.map-marker-add-btn.active {
+  background: #70024C;
+  border-color: #480C34;
+  color: #FFFFFF;
+}
+
+.map-widget-viewport.marker-mode {
+  cursor: crosshair;
+}
+
+.map-marker-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 0 0 6px 0;
+}
+
+.map-marker-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  background: #F8EEF5;
+  border: 1px solid #D9B2CD;
+  color: #480C34;
+  border-radius: 14px;
+  padding: 2px 8px;
+  font-size: 11.5px;
+}
+
+.map-marker-chip-text {
+  cursor: pointer;
+}
+
+.map-marker-chip-del {
+  background: none;
+  border: none;
+  color: #70024C;
+  font-size: 14px;
+  line-height: 1;
+  cursor: pointer;
+  padding: 0 2px;
+}
+
+.map-scale-badge {
+  position: absolute;
+  bottom: 34px;
+  left: 10px;
+  display: inline-flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+  background: rgba(255, 255, 255, 0.86);
+  padding: 3px 7px 4px 7px;
+  border-radius: 4px;
+  border: 1px solid rgba(203, 213, 225, 0.8);
+  pointer-events: none;
+  z-index: 4;
+}
+
+.map-scale-line {
+  height: 4px;
+  border-left: 1.5px solid #002855;
+  border-right: 1.5px solid #002855;
+  border-bottom: 1.5px solid #002855;
+}
+
+.map-scale-text {
+  font-size: 10px;
+  font-weight: 500;
+  color: #002855;
+  line-height: 1;
+}
