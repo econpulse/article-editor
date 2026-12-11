@@ -1,0 +1,30 @@
+{% extends "investment_tufte/template.html.j2" %}
+
+{% block page_title %}{{ article.metadata.title }} — LUKB Investment Office (Tufte-Stil, Randspalte links){% endblock %}
+
+{% block extra_css %}
+    {{ super() }}
+
+    /* ========================================================================
+       Tufte-Links: Randspalte links (float: left; clear: left),
+       Hauptspalte rechts (margin-left: auto). Erbt alles Übrige von
+       `investment_tufte/template.html.j2`.
+       ======================================================================== */
+    .blk-h1,
+    .blk-h2,
+    .blk-h3,
+    .blk-richtext,
+    .blk-callout,
+    .blk-richtext-textbox:not(.blk-full-span),
+    .blk-quote:not(.blk-full-span) {
+      margin-left: auto;
+    }
+
+    .blk-figure:not(.blk-full-span),
+    .blk-table-wrap:not(.blk-full-span),
+    .blk-kpi-cards:not(.blk-full-span) {
+      float: left;
+      clear: left;
+      margin: 0 36px 1.1rem 0;
+    }
+{% endblock %}

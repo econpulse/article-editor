@@ -2122,7 +2122,7 @@
   }
 }
 
-#let render-tufte-single-block(blk, is-margin: false, build-rows-fn: none) = {
+#let render-tufte-single-block(blk, is-margin: false, build-rows-fn: none, margin-side: "right") = {
   if blk.type == "colbreak" {
     // Wird auf Run-Ebene als Seitenumbruch behandelt
   } else {
@@ -2166,29 +2166,31 @@
         #if is-split and build-rows-fn != none [
           #let box-rows = build-rows-fn(blk.children, main-w: tufte-main-w - 10pt, margin-w: tufte-margin-w - 10pt)
           #let box-gutters = compute-tufte-row-gutters(box-rows)
+          #let is-left-margin = (margin-side == "left")
           #grid(
-            columns: (1fr, tufte-margin-w),
+            columns: if is-left-margin { (tufte-margin-w, 1fr) } else { (1fr, tufte-margin-w) },
             column-gutter: tufte-gutter,
             row-gutter: box-gutters,
-            ..box-rows.map(r => (
-              [
+            ..box-rows.map(r => {
+              let main-cell = [
                 #for l-it in r.left [
-                  #render-tufte-single-block(l-it, is-margin: false, build-rows-fn: build-rows-fn)
+                  #render-tufte-single-block(l-it, is-margin: false, build-rows-fn: build-rows-fn, margin-side: margin-side)
                 ]
-              ],
-              [
+              ]
+              let margin-cell = [
                 #if r.right.len() > 0 [
                   #stack(
                     spacing: 8pt,
-                    ..r.right.map(r-it => render-tufte-single-block(r-it, is-margin: true, build-rows-fn: build-rows-fn))
+                    ..r.right.map(r-it => render-tufte-single-block(r-it, is-margin: true, build-rows-fn: build-rows-fn, margin-side: margin-side))
                   )
                 ]
               ]
-            )).flatten()
+              if is-left-margin { (margin-cell, main-cell) } else { (main-cell, margin-cell) }
+            }).flatten()
           )
         ] else [
           #for child in blk.children [
-            #render-tufte-single-block(child, is-margin: is-margin, build-rows-fn: build-rows-fn)
+            #render-tufte-single-block(child, is-margin: is-margin, build-rows-fn: build-rows-fn, margin-side: margin-side)
           ]
         ]
       ]
@@ -2386,15 +2388,16 @@
   return runs
 }
 
-#let render-tufte-body(blocks) = {
+#let render-tufte-body(blocks, margin-side: "right") = {
   let runs = build-tufte-runs(blocks)
+  let is-left-margin = (margin-side == "left")
   for run in runs {
     if run.kind == "break" {
       pagebreak(weak: true)
     } else if run.kind == "full" {
       context [
         #block(width: 100%)[
-          #render-tufte-single-block(run.item, is-margin: false, build-rows-fn: build-tufte-grid-rows)
+          #render-tufte-single-block(run.item, is-margin: false, build-rows-fn: build-tufte-grid-rows, margin-side: margin-side)
         ]
       ]
     } else {
@@ -2403,28 +2406,70 @@
         let gutters = compute-tufte-row-gutters(rows)
 
         grid(
-          columns: (tufte-main-w, tufte-margin-w),
+          columns: if is-left-margin { (tufte-margin-w, tufte-main-w) } else { (tufte-main-w, tufte-margin-w) },
           column-gutter: tufte-gutter,
           row-gutter: gutters,
-          ..rows.map(r => (
-            [
+          ..rows.map(r => {
+            let main-cell = [
               #for l-it in r.left [
-                #render-tufte-single-block(l-it, is-margin: false, build-rows-fn: build-tufte-grid-rows)
+                #render-tufte-single-block(l-it, is-margin: false, build-rows-fn: build-tufte-grid-rows, margin-side: margin-side)
               ]
-            ],
-            [
+            ]
+            let margin-cell = [
               #if r.right.len() > 0 [
                 #stack(
                   spacing: 10pt,
-                  ..r.right.map(r-it => render-tufte-single-block(r-it, is-margin: true, build-rows-fn: build-tufte-grid-rows))
+                  ..r.right.map(r-it => render-tufte-single-block(r-it, is-margin: true, build-rows-fn: build-tufte-grid-rows, margin-side: margin-side))
                 )
               ]
             ]
-          )).flatten()
+            if is-left-margin { (margin-cell, main-cell) } else { (main-cell, margin-cell) }
+          }).flatten()
         )
       }
     }
   }
+}
+
+#let render-tufte-document(payload, margin-side: "right") = {
+  let meta = payload.metadata
+  let blocks = payload.blocks
+
+  set document(
+    title: meta.title,
+    author: if meta.authors.len() > 0 { meta.authors.map(a => a.name) } else { ("LUKB Investment Office",) }
+  )
+
+  set text(
+    font: font-body,
+    weight: "light",
+    size: 10pt,
+    fill: lukb-text,
+    lang: "de",
+    region: "CH",
+    costs: (orphan: 10000%, widow: 10000%)
+  )
+
+  show strong: set text(font: font-heading, weight: "medium", fill: lukb-navy)
+
+  set par(
+    justify: true,
+    leading: 0.68em,
+    spacing: 1.8em
+  )
+
+  set list(spacing: 0.9em)
+  set enum(spacing: 0.9em)
+
+  set page(
+    paper: "a4",
+    margin: (top: page-top-margin, bottom: page-bottom-margin, left: page-side-margin, right: page-side-margin),
+    footer-descent: 12pt,
+    footer: render-page-footer(meta, page-font-size: 9.5pt)
+  )
+
+  render-standard-header(meta, title-below: 2.2em, lead-below: 2.2em)
+  render-tufte-body(blocks, margin-side: margin-side)
 }
 
 // ============================================================================

@@ -205,7 +205,8 @@ body {
   background: var(--lukb-gold);
 }
 
-.card-top-accent.investment_tufte {
+.card-top-accent.investment_tufte,
+.card-top-accent.investment_tufte_links {
   background: var(--lukb-navy);
 }
 

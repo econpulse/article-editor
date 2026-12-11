@@ -9,7 +9,13 @@
     {
       "id": "investment_tufte",
       "name": "LUKB Investment Fokus (Tufte-Stil)",
-      "description": "Elegantes Tufte-Layout im Body mit asymmetrischem Satz: breiter Randbereich für einspaltige Grafiken und Tabellen sowie volle Seitenbreite für zweispaltige Elemente.",
+      "description": "Elegantes Tufte-Layout im Body mit asymmetrischem Satz: breiter Randbereich rechts für einspaltige Grafiken und Tabellen sowie volle Seitenbreite für zweispaltige Elemente.",
+      "columns": 1
+    },
+    {
+      "id": "investment_tufte_links",
+      "name": "LUKB Investment Fokus (Tufte-Stil, Randspalte links)",
+      "description": "Asymmetrisches Tufte-Layout mit breiter Randspalte auf der linken Seite für einspaltige Grafiken und Tabellen sowie Haupttext rechts.",
       "columns": 1
     },
     {

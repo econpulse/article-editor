@@ -250,6 +250,7 @@ def test_two_column_table_in_blue_box():
     import re
     from lxml import etree
     from schemas.article import ArticleDocument, TableBlock
+    from services.renderer import list_available_templates
 
     def _max_blue_box_width(svg_str: str) -> float:
         root = etree.fromstring(svg_str.encode("utf-8"))
@@ -1647,6 +1648,90 @@ def test_tufte_template_pipeline():
     assert delete_article(doc.id) is True
 
 
+def test_tufte_links_template_pipeline():
+    """
+    Prüft das abgeleitete Tufte-Links-Template (`investment_tufte_links`):
+    - Registriert in `registry.json`
+    - Erbt Typst-Logik über `render-tufte-document(..., margin-side: "left")`
+      und Jinja2-HTML über `{% extends "investment_tufte/template.html.j2" %}`
+    - Rendert Randspalten-Elemente links und Haupttext rechts im PDF/SVG sowie Web-HTML.
+    """
+    import re
+    from lxml import etree
+    from schemas.article import ArticleDocument, TableBlock
+    from services.renderer import list_available_templates
+
+    tpls = list_available_templates()
+    tpl_entry = next((t for t in tpls if t["id"] == "investment_tufte_links"), None)
+    assert tpl_entry is not None, "investment_tufte_links muss in registry.json registriert sein"
+
+    typ_src = (ROOT / "templates" / "investment_tufte_links" / "template.typ").read_text(encoding="utf-8")
+    html_src = (ROOT / "templates" / "investment_tufte_links" / "template.html.j2").read_text(encoding="utf-8")
+    assert 'render-tufte-document(payload, margin-side: "left")' in typ_src
+    assert '{% extends "investment_tufte/template.html.j2" %}' in html_src
+
+    margin_tbl = TableBlock(
+        title="Rand-Tabelle",
+        layout="column",
+        table_design="standard",
+        columns=[
+            {"field": "k", "title": "Kennzahl", "align": "left", "width": 60.0},
+            {"field": "v", "title": "Wert", "align": "right", "width": 40.0},
+        ],
+        rows=[{"k": "Rendite", "v": "4.2 %"}],
+    ).model_dump()
+
+    def _first_table_hdr_x(svg_str: str) -> float:
+        root = etree.fromstring(svg_str.encode("utf-8"))
+
+        def _walk(node, offset_x: float) -> float | None:
+            tx = 0.0
+            tr = node.get("transform") or ""
+            m = re.search(r"translate\(\s*([-+]?\d*\.?\d+)", tr)
+            if m:
+                tx = float(m.group(1))
+            cur_x = offset_x + tx
+            if (node.get("fill") or "").lower() == "#f4f7fa":
+                d_attr = node.get("d") or ""
+                if d_attr:
+                    return cur_x
+            for ch in node:
+                res = _walk(ch, cur_x)
+                if res is not None:
+                    return res
+            return None
+
+        val = _walk(root, 0.0)
+        return val if val is not None else -1.0
+
+    blocks = [
+        {"id": "h1", "type": "heading", "level": 1, "text": "Tufte Links Test"},
+        {"id": "p1", "type": "richtext", "html": "<p>Haupttext in der rechten Spalte.</p>" * 3},
+        margin_tbl,
+        {"id": "b1", "type": "box_start"},
+        {"id": "bp", "type": "richtext", "html": "<p>Box-Text rechts.</p>"},
+        margin_tbl,
+        {"id": "b2", "type": "box_end"},
+    ]
+
+    doc_right = ArticleDocument(id="art-tufte-r", template_id="investment_tufte", blocks=blocks)
+    doc_left = ArticleDocument(id="art-tufte-l", template_id="investment_tufte_links", blocks=blocks)
+
+    pdf_left = render_pdf_bytes(doc_left)
+    assert pdf_left.startswith(b"%PDF-")
+
+    svg_r = render_preview_svg_pages(doc_right)[0]
+    svg_l = render_preview_svg_pages(doc_left)[0]
+    x_right = _first_table_hdr_x(svg_r)
+    x_left = _first_table_hdr_x(svg_l)
+    assert x_right > 300.0, f"Standard-Tufte muss Randtabelle rechts setzen (>300pt), war {x_right:.1f}pt"
+    assert 0.0 <= x_left < 100.0, f"Tufte-Links muss Randtabelle links setzen (<100pt), war {x_left:.1f}pt"
+
+    html_left = render_web_html(doc_left)
+    assert "float: left;" in html_left
+    assert "margin-left: auto;" in html_left
+
+
 def test_priority_1_template_consolidation_and_layout():
     """
     Prüft die Verbesserungen aus Priorität 1:
@@ -2692,6 +2777,7 @@ if __name__ == "__main__":
     test_hybrid_full_width_float_and_overflow_fallback()
     test_header_series_selection_and_rendering()
     test_tufte_template_pipeline()
+    test_tufte_links_template_pipeline()
     test_option_a_paragraph_keep_together()
     test_tufte_colbreak_pagebreak_container_fix()
     test_tufte_anchor_to_and_spacer_synchronization()
