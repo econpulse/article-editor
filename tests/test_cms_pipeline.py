@@ -242,6 +242,105 @@ def test_textbox_start_end_markers_grouping():
     assert "Mini-Tabelle in der Box" in html
 
 
+def test_two_column_table_in_blue_box():
+    """
+    Prüft, dass eine Tabelle mit layout='full' innerhalb einer farblichen Box (box_start/box_end)
+    im zweispaltigen Format (investment_focus, market_flash) über beide Spalten gespannt wird.
+    """
+    import re
+    from lxml import etree
+    from schemas.article import ArticleDocument, TableBlock
+
+    def _max_blue_box_width(svg_str: str) -> float:
+        root = etree.fromstring(svg_str.encode("utf-8"))
+        max_w = 0.0
+        for el in root.iter():
+            fill = (el.get("fill") or "").lower()
+            if fill != "#bce2fe":
+                continue
+            w_attr = el.get("width")
+            if w_attr:
+                max_w = max(max_w, float(w_attr))
+            d_attr = el.get("d") or ""
+            if d_attr:
+                nums = [float(x) for x in re.findall(r"[-+]?\d*\.?\d+", d_attr)]
+                xs = nums[0::2]
+                if xs:
+                    max_w = max(max_w, max(xs) - min(xs))
+        return max_w
+
+    tbl = TableBlock(
+        title="2-spaltige Tabelle in blauer Box",
+        layout="full",
+        full_position="auto",
+        columns=[
+            {"field": "region", "title": "Region", "align": "left", "width": 40.0},
+            {"field": "weight", "title": "Gewicht", "align": "right", "width": 30.0},
+            {"field": "rating", "title": "Einschätzung", "align": "left", "width": 30.0},
+        ],
+        rows=[
+            {"region": "Schweiz", "weight": "45 %", "rating": "Übergewichten"},
+            {"region": "USA", "weight": "35 %", "rating": "Neutral"},
+            {"region": "Europa", "weight": "20 %", "rating": "Untergewichten"},
+        ],
+    )
+
+    intro = "<p>Einleitender Zweispaltentext vor der blauen Box.</p>" * 3
+    outro = "<p>Weiterführender Zweispaltentext nach der blauen Box.</p>" * 3
+
+    for pos_mode in ("auto", "top", "bottom", "inline"):
+        tbl_dict = tbl.model_dump()
+        tbl_dict["full_position"] = pos_mode
+        for tpl_id in ("investment_focus", "market_flash"):
+            doc = ArticleDocument(
+                id=f"art-box-full-tbl-{tpl_id}-{pos_mode}",
+                template_id=tpl_id,
+                blocks=[
+                    {"id": "h1", "type": "heading", "level": 1, "text": "Marktübersicht"},
+                    {"id": "p1", "type": "richtext", "html": intro},
+                    {"id": "b1", "type": "box_start"},
+                    {"id": "bh", "type": "heading", "level": 2, "text": "Fokus-Tabelle"},
+                    tbl_dict,
+                    {"id": "b2", "type": "box_end"},
+                    {"id": "p2", "type": "richtext", "html": outro},
+                ],
+            )
+            pdf_bytes = render_pdf_bytes(doc)
+            assert pdf_bytes.startswith(b"%PDF-")
+
+            svgs = render_preview_svg_pages(doc)
+            assert len(svgs) == 1
+            blue_w = _max_blue_box_width(svgs[0])
+            assert blue_w > 400.0, (
+                f"Blaue Box ({tpl_id}/{pos_mode}) muss 2-spaltig sein (>400pt), war aber {blue_w:.1f}pt"
+            )
+
+            html = render_web_html(doc)
+            assert "blk-richtext-textbox blk-full-span" in html
+
+    # Lange 2-spaltige Tabelle in blauer Box (> max-float-h) muss sauber über 2 Seiten umbrechen
+    long_rows = [
+        {"region": f"Position {i:02d}", "weight": f"{i}.0 %", "rating": "Neutral"}
+        for i in range(1, 35)
+    ]
+    long_tbl_dict = tbl.model_dump()
+    long_tbl_dict["rows"] = long_rows
+    doc_long = ArticleDocument(
+        id="art-box-long-full-tbl",
+        template_id="investment_focus",
+        blocks=[
+            {"id": "p1", "type": "richtext", "html": intro},
+            {"id": "b1", "type": "box_start"},
+            long_tbl_dict,
+            {"id": "b2", "type": "box_end"},
+            {"id": "p2", "type": "richtext", "html": outro},
+        ],
+    )
+    svgs_long = render_preview_svg_pages(doc_long)
+    assert len(svgs_long) >= 2
+    assert _max_blue_box_width(svgs_long[0]) > 400.0
+
+
 def test_concurrent_multi_author_block_merge():
     """
     Prüft das zeitgleiche Bearbeiten desselben Artikels durch zwei Autoren (3-Wege-Merge):
@@ -2579,6 +2678,7 @@ if __name__ == "__main__":
     test_html_to_typst_escaping()
     test_shiny_tuple_deserialization_in_pydantic()
     test_textbox_start_end_markers_grouping()
+    test_two_column_table_in_blue_box()
     test_concurrent_multi_author_block_merge()
     test_db_chart_timeseries_block()
     test_db_chart_corporate_fonts()

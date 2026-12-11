@@ -1565,6 +1565,24 @@
   }
 }
 
+#let full-capable-types = ("figure", "map", "db_chart", "custom_chart", "table", "media_text", "kpi_cards", "grid_group")
+#let textbox-full-child-types = ("figure", "map", "db_chart", "custom_chart", "table", "media_text", "kpi_cards")
+
+#let find-textbox-full-child(blk) = {
+  if blk.type != "textbox_group" { return none }
+  blk.children.find(c => (c.type in textbox-full-child-types) and (c.at("layout", default: "column") == "full"))
+}
+
+#let is-full-layout-block(blk) = {
+  if (blk.type in full-capable-types) and (blk.at("layout", default: "column") == "full") {
+    true
+  } else if blk.type == "textbox_group" {
+    find-textbox-full-child(blk) != none
+  } else {
+    false
+  }
+}
+
 #let render-single-block(
   blk,
   in-box: false,
@@ -1628,35 +1646,42 @@
       render-kpi-cards-box(bcopy, is-margin: is-margin, allow-float: allow-float)
     } else if blk.type == "textbox_group" {
       let has-colbreak = blk.children.any(c => c.type == "colbreak")
-      layout(bounds => {
-        let inner-content = [
-          #for child in blk.children [
-            #render-single-block(
-              child,
-              in-box: true,
-              is-margin: is-margin,
-              allow-float: allow-float,
-              table-style: table-style,
-              callout-accent: callout-accent,
-              quote-accent: quote-accent,
-              heading-below: heading-below,
-            )
-          ]
+      let full-child = find-textbox-full-child(blk)
+      let is-floating = allow-float and (not in-box) and (not is-margin) and (not inline-full) and (full-child != none)
+      let inner-content = [
+        #for child in blk.children [
+          #render-single-block(
+            child,
+            in-box: true,
+            is-margin: is-margin,
+            allow-float: allow-float,
+            table-style: table-style,
+            callout-accent: callout-accent,
+            quote-accent: quote-accent,
+            heading-below: heading-below,
+          )
         ]
-        let box-breakable = render-textbox-container(breakable: true, inner-content)
-        // Typografische Regel:
-        // Kurze Boxen (1 Kind-Element und <= 90pt / ca. 3.2cm) ohne manuellen Umbruch werden zusammengehalten.
-        let is-short-single-box = if blk.children.len() <= 1 {
-          measure(box-breakable, width: bounds.width).height <= 90pt
-        } else {
-          false
-        }
-        if (not has-colbreak) and is-short-single-box {
-          render-textbox-container(breakable: false, inner-content)
-        } else {
-          box-breakable
-        }
-      })
+      ]
+      if is-floating {
+        let box-el = render-textbox-container(breakable: false, above: 0pt, below: 0pt, inner-content)
+        place-full-float(full-child, box-el)
+      } else {
+        layout(bounds => {
+          let box-breakable = render-textbox-container(breakable: true, inner-content)
+          // Typografische Regel:
+          // Kurze Boxen (1 Kind-Element und <= 90pt / ca. 3.2cm) ohne manuellen Umbruch werden zusammengehalten.
+          let is-short-single-box = if blk.children.len() <= 1 {
+            measure(box-breakable, width: bounds.width).height <= 90pt
+          } else {
+            false
+          }
+          if (not has-colbreak) and is-short-single-box {
+            render-textbox-container(breakable: false, inner-content)
+          } else {
+            box-breakable
+          }
+        })
+      }
     } else if blk.type == "grid_group" {
       render-grid-group(
         blk,
@@ -1735,7 +1760,7 @@
       heading-below: heading-below,
     )
 
-    let has-full-float = items.any(it => (it.type in ("figure", "map", "db_chart", "custom_chart", "table", "media_text", "kpi_cards", "grid_group")) and (it.at("layout", default: "column") == "full"))
+    let has-full-float = items.any(it => is-full-layout-block(it))
     let manual-colbreak-idx = items.position(it => it.type == "colbreak")
     let has-internal-colbreak = items.any(it => it.type == "textbox_group" and it.children.any(c => c.type == "colbreak"))
 
@@ -1831,7 +1856,7 @@
           [ #for it in right-items [ #render-item(it) ] ]
         )
       } else {
-        let has-table = items.any(it => it.type == "table")
+        let has-table = items.any(it => it.type == "table" or (it.type == "textbox_group" and it.children.any(c => c.type == "table")))
         let total-h = measure(block(width: col-w, for it in items [ #render-item(it) ])).height
         let ideal-half = total-h / 2 + 16pt
         let target-h = if best-max-h < 900000pt { calc.max(ideal-half, best-max-h + 6pt) } else { ideal-half }
@@ -1867,7 +1892,7 @@
   let page-body-h = page-h - page-top-margin - page-bottom-margin
   let avail-h = calc.max(0pt, page-h - start-pos.y - page-bottom-margin)
 
-  let has-full-table = items.any(it => it.type == "table" and it.at("layout", default: "column") == "full")
+  let has-full-table = items.any(it => (it.type == "table" and it.at("layout", default: "column") == "full") or (it.type == "textbox_group" and it.children.any(c => c.type == "table" and c.at("layout", default: "column") == "full")))
   if not has-full-table {
     render-balanced-col-run(
       items,
@@ -1883,7 +1908,7 @@
     let overflow-idx = none
 
     for (idx, it) in items.enumerate() {
-      let is-full = (it.type in ("figure", "map", "db_chart", "custom_chart", "table", "media_text", "kpi_cards", "grid_group")) and (it.at("layout", default: "column") == "full")
+      let is-full = is-full-layout-block(it)
       if not is-full {
         let ih = if it.type == "spacer" {
           (it.at("height_mm", default: 8) * 1mm)
@@ -1918,13 +1943,14 @@
           measure(block(width: bounds.width, render-table-box(b-probe))).height
         } else if it.type == "kpi_cards" {
           measure(block(width: bounds.width, render-kpi-cards-box(b-probe))).height
-        } else if it.type == "grid_group" {
+        } else if it.type in ("grid_group", "textbox_group") {
           measure(block(width: bounds.width, render-single-block(b-probe, inline-full: true))).height
         } else {
           measure(block(width: bounds.width, render-figure-box(b-probe))).height
         }
 
-        if it.type == "table" {
+        let contains-full-table = (it.type == "table") or (it.type == "textbox_group" and it.children.any(c => c.type == "table" and c.at("layout", default: "column") == "full"))
+        if contains-full-table {
           let rem-h = if used-h <= avail-h {
             avail-h - used-h
           } else {
@@ -1992,16 +2018,26 @@
   let runs = ()
   let curr-cols = ()
     for blk in blocks {
-      let is-full-block = (blk.type in ("figure", "map", "db_chart", "custom_chart", "table", "media_text", "kpi_cards", "grid_group")) and (blk.at("layout", default: "column") == "full")
+      let is-full-block = is-full-layout-block(blk)
       let is-inline-full = false
       if is-full-block {
-        let pos-mode = blk.at("full_position", default: if blk.type == "grid_group" { "inline" } else { "auto" })
+        let full-child = find-textbox-full-child(blk)
+        let pos-mode = if full-child != none {
+          full-child.at("full_position", default: "auto")
+        } else {
+          blk.at("full_position", default: if blk.type == "grid_group" { "inline" } else { "auto" })
+        }
         if pos-mode == "inline" {
           is-inline-full = true
         } else if blk.type == "table" {
           let b-probe = blk
           b-probe.insert("_inline_full", true)
           let measured-h = measure(block(width: bounds.width, render-table-box(b-probe))).height
+          if measured-h > max-float-h {
+            is-inline-full = true
+          }
+        } else if blk.type == "textbox_group" and blk.children.any(c => c.type == "table" and c.at("layout", default: "column") == "full") {
+          let measured-h = measure(block(width: bounds.width, render-single-block(blk, inline-full: true))).height
           if measured-h > max-float-h {
             is-inline-full = true
           }

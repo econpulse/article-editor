@@ -1393,7 +1393,8 @@
       {% endif %}
 
     {% elif blk.type == "textbox_group" %}
-      <div class="blk-richtext-textbox">
+      {% set box_has_full = blk.children | selectattr("layout", "defined") | selectattr("layout", "equalto", "full") | list | length > 0 %}
+      <div class="blk-richtext-textbox {% if box_has_full and not in_box %}blk-full-span{% endif %}">
         {% for child in blk.children %}
           {{ render_single_block(child, in_box=true) }}
         {% endfor %}
@@ -1520,15 +1521,7 @@
     <section class="lukb-body">
       {% block body_content %}
         {% for blk in article.blocks %}
-          {% if blk.type == "textbox_group" %}
-            <div class="blk-richtext-textbox">
-              {% for child in blk.children %}
-                {{ render_single_block(child, in_box=true) }}
-              {% endfor %}
-            </div>
-          {% else %}
-            {{ render_single_block(blk, in_box=false) }}
-          {% endif %}
+          {{ render_single_block(blk, in_box=false) }}
         {% endfor %}
       {% endblock %}
       {% if article.auto_footnotes and article.auto_footnotes|length > 0 %}
