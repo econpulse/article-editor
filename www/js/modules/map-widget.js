@@ -1320,14 +1320,7 @@
       const mapMaxY = (exportVisY + exportVisH - ty) / k;
 
       const cloneG = mapLayer.node().cloneNode(true);
-      // Entferne unsichtbare Elemente (display:none oder opacity:0)
-      cloneG.querySelectorAll('[style*="display: none"], [style*="display:none"]').forEach(function (el) {
-        el.remove();
-      });
-      cloneG.querySelectorAll('[opacity="0"]').forEach(function (el) {
-        el.remove();
-      });
-      // Entferne Länder, Relief, Seen & Flüsse ausserhalb des sichtbaren Ausschnitts für kompakte SVGs
+      // Zuerst Viewport-Culling auf ungekürzten Listen ausführen, damit die Indizes exakt zu features[] passen
       const activeCollection = (activeLod === "10m" && geoRef.countries10m) ? geoRef.countries10m : geoRef.countries50m;
       function cullFeatureList(selector, features) {
         if (!features) return;
@@ -1346,6 +1339,14 @@
       const activeRivers = (activeLod === "10m" && geoRef.rivers10m) ? geoRef.rivers10m : geoRef.rivers;
       if (activeLakes) cullFeatureList("path.map-lake", activeLakes.features);
       if (activeRivers) cullFeatureList("path.map-river", activeRivers.features);
+
+      // Danach unsichtbare Elemente (display:none oder opacity:0) entfernen
+      cloneG.querySelectorAll('[style*="display: none"], [style*="display:none"]').forEach(function (el) {
+        el.remove();
+      });
+      cloneG.querySelectorAll('[opacity="0"]').forEach(function (el) {
+        el.remove();
+      });
 
       // Hochauflösendes Alpha-Hillshade für den exakten Export-Ausschnitt rendern
       const cloneHs = cloneG.querySelector("image.map-hillshade");
