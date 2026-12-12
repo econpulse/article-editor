@@ -272,6 +272,7 @@
     if (typeof c.show_relief !== "boolean") c.show_relief = true;
     if (typeof c.relief_alpha !== "number" || !isFinite(c.relief_alpha)) c.relief_alpha = 0.35;
     if (!Array.isArray(c.highlighted_countries)) c.highlighted_countries = [];
+    if (!Array.isArray(c.isolated_countries)) c.isolated_countries = [];
     if (!Array.isArray(c.markers)) c.markers = [];
     if (typeof c.k !== "number" || !isFinite(c.k)) c.k = 3.2;
     if (typeof c.tx !== "number" || !isFinite(c.tx)) c.tx = null;
@@ -491,6 +492,11 @@
 
     container.appendChild(toolbar);
 
+    const isolatedChipsBar = document.createElement("div");
+    isolatedChipsBar.className = "map-marker-chips";
+    isolatedChipsBar.style.display = "none";
+    container.appendChild(isolatedChipsBar);
+
     const markerChipsBar = document.createElement("div");
     markerChipsBar.className = "map-marker-chips";
     markerChipsBar.style.display = "none";
@@ -527,9 +533,10 @@
     zoomControls.appendChild(zoomResetBtn);
     viewport.appendChild(zoomControls);
 
+    const DEFAULT_HINT_TEXT = "Ziehen: Verschieben • Mausrad: Zoom • Klick auf Land: 1× Hervorheben, 2× Ausschneiden, 3× Normal";
     const hintBadge = document.createElement("div");
     hintBadge.className = "map-hint-badge";
-    hintBadge.textContent = "Ziehen: Verschieben • Mausrad: Zoom • Klick auf Land: Hervorheben";
+    hintBadge.textContent = DEFAULT_HINT_TEXT;
     viewport.appendChild(hintBadge);
 
     const scaleBarEl = document.createElement("div");
@@ -609,36 +616,68 @@
       const pal = getPalette();
       const k = currentTransform.k || 1;
       const hiSet = new Set(cfg.highlighted_countries || []);
+      const isoSet = new Set(cfg.isolated_countries || []);
+      const isIsolatedMode = isoSet.size > 0;
+      const landClipId = "lukb-land-clip-" + blk.id;
+      const isolatedFeatures = [];
 
       if (d3Svg) {
-        d3Svg.style("background", pal.water);
+        d3Svg.style("background", isIsolatedMode ? "#FFFFFF" : pal.water);
       }
       mapLayer.select(".map-sphere")
+        .style("display", isIsolatedMode ? "none" : null)
         .attr("fill", pal.water)
         .attr("stroke", pal.graticule)
         .attr("stroke-width", 0.8 / k);
 
       mapLayer.select(".map-graticule")
+        .style("display", isIsolatedMode ? "none" : null)
         .attr("stroke", pal.graticule)
         .attr("stroke-width", 0.5 / k);
 
       mapLayer.selectAll("path.map-country")
+        .style("display", function (d) {
+          if (!isIsolatedMode) return null;
+          const nameEn = (d.properties && d.properties.name) || "";
+          return (isoSet.has(nameEn) || hiSet.has(nameEn)) ? null : "none";
+        })
+        .each(function (d) {
+          if (!isIsolatedMode) return;
+          const nameEn = (d.properties && d.properties.name) || "";
+          if (isoSet.has(nameEn) || hiSet.has(nameEn)) {
+            isolatedFeatures.push(d);
+          }
+        })
         .attr("fill", function (d) {
           const nameEn = (d.properties && d.properties.name) || "";
           return hiSet.has(nameEn) ? pal.highlight : pal.land;
         })
         .attr("stroke", function (d) {
           const nameEn = (d.properties && d.properties.name) || "";
-          return hiSet.has(nameEn) ? pal.highlightStroke : pal.border;
+          if (hiSet.has(nameEn)) return pal.highlightStroke;
+          return pal.border;
         })
         .attr("stroke-width", function (d) {
           const nameEn = (d.properties && d.properties.name) || "";
-          return (hiSet.has(nameEn) ? 1.25 : 0.95) / k;
+          if (hiSet.has(nameEn)) return 1.25 / k;
+          return (isIsolatedMode && isoSet.has(nameEn) ? 1.15 : 0.95) / k;
         });
+
+      // ClipPath für Hillshade, Relief, Seen & Flüsse im Ausschnitt-Modus auf isolierte Länder begrenzen
+      const clipEl = mapLayer.select("#" + landClipId);
+      if (!clipEl.empty() && pathGen) {
+        const clipPaths = isIsolatedMode
+          ? isolatedFeatures
+          : (geoRef.land50m ? [geoRef.land50m] : []);
+        const cpSel = clipEl.selectAll("path").data(clipPaths);
+        cpSel.exit().remove();
+        cpSel.enter().append("path").merge(cpSel).attr("d", pathGen);
+      }
 
       // Vektor-Relief (Gebirge, Hochplateaus, Wüsten, Becken)
       mapLayer.selectAll("path.map-relief")
         .style("display", cfg.show_relief ? null : "none")
+        .attr("clip-path", isIsolatedMode ? "url(#" + landClipId + ")" : null)
         .attr("fill", function (d) {
           const kind = (d.properties && d.properties.kind) || "range";
           if (kind === "plateau") return pal.reliefPlateau;
@@ -650,12 +689,14 @@
       // Seen & Flüsse
       mapLayer.selectAll("path.map-lake")
         .style("display", cfg.show_water_features ? null : "none")
-        .attr("fill", pal.water)
+        .attr("clip-path", isIsolatedMode ? "url(#" + landClipId + ")" : null)
+        .attr("fill", isIsolatedMode ? "#FFFFFF" : pal.water)
         .attr("stroke", pal.border)
         .attr("stroke-width", 0.4 / k);
 
       mapLayer.selectAll("path.map-river")
         .style("display", cfg.show_water_features ? null : "none")
+        .attr("clip-path", isIsolatedMode ? "url(#" + landClipId + ")" : null)
         .attr("fill", "none")
         .attr("stroke", pal.river)
         .attr("stroke-linecap", "round")
@@ -704,6 +745,14 @@
       }
       let placedInViewportCount = 0;
       const MIN_VIEWPORT_LABELS = 7;
+
+      function isPointInIsolatedCountries(lon, lat) {
+        if (!isIsolatedMode || isolatedFeatures.length === 0) return true;
+        for (let i = 0; i < isolatedFeatures.length; i++) {
+          if (d3.geoContains(isolatedFeatures[i], [lon, lat])) return true;
+        }
+        return false;
+      }
 
       // Kollisions-Boxen im skalierten ViewBox-Raum (px)
       const placedBoxes = [];
@@ -772,6 +821,11 @@
         });
         countryNodes.forEach(function (item) {
           const d = item.d;
+          const nameEn = (d.properties && d.properties.name) || "";
+          if (isIsolatedMode && !isoSet.has(nameEn) && !hiSet.has(nameEn)) {
+            item.el.setAttribute("opacity", "0");
+            return;
+          }
           const geom = featureGeomCache.get(d);
           const area = (geom && geom.area) || 0;
           const centroid = geom && geom.centroid;
@@ -799,6 +853,7 @@
           const r = regionSource[i];
           const p = pointProjCache.get(r);
           if (!p || !isInViewport(p.x, p.y)) continue;
+          if (isIsolatedMode && !isPointInIsolatedCountries(r.lon, r.lat)) continue;
           if (k < 2.2 && r.scalerank > 2 && placedInViewportCount >= MIN_VIEWPORT_LABELS) continue;
           const box = makeCenteredBox(p.x, p.y, r.name, 17.5);
           if (!overlapsAny(box)) {
@@ -840,6 +895,7 @@
           const c = citySource[i];
           const p = pointProjCache.get(c);
           if (!p || !isInViewport(p.x, p.y)) continue;
+          if (isIsolatedMode && !isPointInIsolatedCountries(c.lon, c.lat)) continue;
           visibleCities.push(c);
         }
         visibleCities.sort(function (a, b) {
@@ -899,11 +955,11 @@
 
       // Priorität 5: Ozean-/Meeres-Labels
       const oceanSel = mapLayer.selectAll("text.map-ocean-label")
-        .style("display", cfg.show_oceans ? null : "none")
+        .style("display", (cfg.show_oceans && !isIsolatedMode) ? null : "none")
         .attr("fill", pal.oceanLabel)
         .attr("font-size", oceanFontSize + "px");
 
-      if (cfg.show_oceans) {
+      if (cfg.show_oceans && !isIsolatedMode) {
         oceanSel.each(function (d) {
           const p = d ? pointProjCache.get(d) : null;
           if ((d.tier === 2 && k < 1.8) || !p || !isFinite(p.x) || !isFinite(p.y)) {
@@ -919,6 +975,56 @@
           }
         });
       }
+    }
+
+    function renderIsolatedChips() {
+      isolatedChipsBar.innerHTML = "";
+      if (!cfg.isolated_countries || cfg.isolated_countries.length === 0) {
+        isolatedChipsBar.style.display = "none";
+        return;
+      }
+      isolatedChipsBar.style.display = "flex";
+      const lbl = document.createElement("span");
+      lbl.className = "map-toolbar-label";
+      lbl.textContent = "Ausgeschnitten:";
+      isolatedChipsBar.appendChild(lbl);
+
+      cfg.isolated_countries.forEach(function (nameEn, idx) {
+        const chip = document.createElement("span");
+        chip.className = "map-marker-chip";
+        const nameDe = (geoRef && geoRef.labels && geoRef.labels.countries && geoRef.labels.countries[nameEn]) || nameEn;
+        const txt = document.createElement("span");
+        txt.textContent = nameDe;
+        const del = document.createElement("button");
+        del.type = "button";
+        del.className = "map-marker-chip-del";
+        del.textContent = "×";
+        del.title = "Land wieder normal anzeigen";
+        del.addEventListener("click", function () {
+          cfg.isolated_countries.splice(idx, 1);
+          renderIsolatedChips();
+          updateStylesAndLabels();
+          scheduleExport();
+          markDirty();
+        });
+        chip.appendChild(txt);
+        chip.appendChild(del);
+        isolatedChipsBar.appendChild(chip);
+      });
+
+      const resetAll = document.createElement("button");
+      resetAll.type = "button";
+      resetAll.className = "map-marker-chip";
+      resetAll.style.cursor = "pointer";
+      resetAll.textContent = "↺ Alle Länder einblenden";
+      resetAll.addEventListener("click", function () {
+        cfg.isolated_countries = [];
+        renderIsolatedChips();
+        updateStylesAndLabels();
+        scheduleExport();
+        markDirty();
+      });
+      isolatedChipsBar.appendChild(resetAll);
     }
 
     function renderMarkerChips() {
@@ -1281,12 +1387,15 @@
       const serializer = new XMLSerializer();
       const innerMarkup = serializer.serializeToString(cloneG);
 
+      const isIsolatedExport = Array.isArray(cfg.isolated_countries) && cfg.isolated_countries.length > 0;
+      const svgBgFill = isIsolatedExport ? "#FFFFFF" : pal.water;
+
       const svgDoc = [
         '<svg xmlns="http://www.w3.org/2000/svg" viewBox="' +
           exportVisX.toFixed(2) + " " + exportVisY.toFixed(2) + " " + exportVisW.toFixed(2) + " " + exportVisH.toFixed(2) +
           '" width="' + outW + '" height="' + outH + '" preserveAspectRatio="xMidYMid slice" font-family="Yoga Sans for LUKB, sans-serif">',
         '  <defs><clipPath id="lukb-map-clip"><rect x="' + exportVisX.toFixed(2) + '" y="' + exportVisY.toFixed(2) + '" width="' + exportVisW.toFixed(2) + '" height="' + exportVisH.toFixed(2) + '"/></clipPath></defs>',
-        '  <rect x="' + exportVisX.toFixed(2) + '" y="' + exportVisY.toFixed(2) + '" width="' + exportVisW.toFixed(2) + '" height="' + exportVisH.toFixed(2) + '" fill="' + pal.water + '"/>',
+        '  <rect x="' + exportVisX.toFixed(2) + '" y="' + exportVisY.toFixed(2) + '" width="' + exportVisW.toFixed(2) + '" height="' + exportVisH.toFixed(2) + '" fill="' + svgBgFill + '"/>',
         '  <g clip-path="url(#lukb-map-clip)">',
         "    " + innerMarkup,
         "  </g>",
@@ -1385,12 +1494,17 @@
           event.stopPropagation();
           const nameEn = (d.properties && d.properties.name) || "";
           if (!nameEn) return;
-          const idx = cfg.highlighted_countries.indexOf(nameEn);
-          if (idx >= 0) {
-            cfg.highlighted_countries.splice(idx, 1);
-          } else {
+          const hiIdx = cfg.highlighted_countries.indexOf(nameEn);
+          const isoIdx = cfg.isolated_countries.indexOf(nameEn);
+          if (hiIdx < 0 && isoIdx < 0) {
             cfg.highlighted_countries.push(nameEn);
+          } else if (hiIdx >= 0) {
+            cfg.highlighted_countries.splice(hiIdx, 1);
+            if (isoIdx < 0) cfg.isolated_countries.push(nameEn);
+          } else {
+            cfg.isolated_countries.splice(isoIdx, 1);
           }
+          renderIsolatedChips();
           updateStylesAndLabels();
           scheduleExport();
           markDirty();
@@ -1516,6 +1630,7 @@
       mapLayer.append("g").attr("class", "map-cities-layer");
 
       renderCustomMarkers();
+      renderIsolatedChips();
       renderMarkerChips();
       updateHillshadeOverlay();
     }
@@ -1585,7 +1700,7 @@
         viewport.classList.toggle("marker-mode", markerMode);
         hintBadge.textContent = markerMode
           ? "Auf die Karte klicken, um einen Marker + Text zu setzen"
-          : "Ziehen: Verschieben • Mausrad: Zoom • Klick auf Land: Hervorheben";
+          : DEFAULT_HINT_TEXT;
       });
 
       d3Svg.on("click", function (event) {
@@ -1610,7 +1725,7 @@
         markerMode = false;
         markerBtn.classList.remove("active");
         viewport.classList.remove("marker-mode");
-        hintBadge.textContent = "Ziehen: Verschieben • Mausrad: Zoom • Klick auf Land: Hervorheben";
+        hintBadge.textContent = DEFAULT_HINT_TEXT;
       });
 
       loadGeoData()
