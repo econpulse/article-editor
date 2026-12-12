@@ -25,6 +25,7 @@
       water: "#BCE2FE",
       land: "#F8EEF5",
       landHover: "#EED8E7",
+      isolatedLand: "#E8CDE0",
       highlight: "#70024C",
       highlightStroke: "#480C34",
       border: "#9C658B",
@@ -45,6 +46,7 @@
       water: "#EAF3FA",
       land: "#FFFFFF",
       landHover: "#D9ECFA",
+      isolatedLand: "#D9ECFA",
       highlight: "#009FE3",
       highlightStroke: "#005A9C",
       border: "#5D7A99",
@@ -65,6 +67,7 @@
       water: "#DDEAF5",
       land: "#F4F7FA",
       landHover: "#DCE8F5",
+      isolatedLand: "#DCE8F5",
       highlight: "#002855",
       highlightStroke: "#001A38",
       border: "#4A6785",
@@ -85,6 +88,7 @@
       water: "#F5F8FB",
       land: "#E9EFF5",
       landHover: "#D6E6F4",
+      isolatedLand: "#D6E6F4",
       highlight: "#005A9C",
       highlightStroke: "#002855",
       border: "#7A90A6",
@@ -650,15 +654,18 @@
         })
         .attr("fill", function (d) {
           const nameEn = (d.properties && d.properties.name) || "";
-          return (hiSet.has(nameEn) || isoSet.has(nameEn)) ? pal.highlight : pal.land;
+          if (hiSet.has(nameEn)) return pal.highlight;
+          if (isoSet.has(nameEn)) return pal.isolatedLand || pal.landHover || pal.land;
+          return pal.land;
         })
         .attr("stroke", function (d) {
           const nameEn = (d.properties && d.properties.name) || "";
-          return (hiSet.has(nameEn) || isoSet.has(nameEn)) ? pal.highlightStroke : pal.border;
+          return hiSet.has(nameEn) ? pal.highlightStroke : pal.border;
         })
         .attr("stroke-width", function (d) {
           const nameEn = (d.properties && d.properties.name) || "";
-          return ((hiSet.has(nameEn) || isoSet.has(nameEn)) ? 1.25 : 0.95) / k;
+          if (hiSet.has(nameEn)) return 1.25 / k;
+          return (isoSet.has(nameEn) ? 1.15 : 0.95) / k;
         });
 
       // ClipPath für Hillshade, Relief, Seen & Flüsse im Ausschnitt-Modus auf isolierte Länder begrenzen
@@ -802,7 +809,7 @@
         .style("display", cfg.show_labels ? null : "none")
         .attr("fill", function (d) {
           const nameEn = (d.properties && d.properties.name) || "";
-          return (hiSet.has(nameEn) || isoSet.has(nameEn)) ? "#FFFFFF" : pal.countryLabel;
+          return hiSet.has(nameEn) ? "#FFFFFF" : pal.countryLabel;
         })
         .attr("font-size", countryFontSize + "px");
 
