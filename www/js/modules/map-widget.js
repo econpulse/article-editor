@@ -229,10 +229,26 @@
         fetch("data/geo/lakes-10m.json").then(function (r) { return r.ok ? r.json() : null; }).catch(function () { return null; }),
         fetch("data/geo/rivers-10m.json").then(function (r) { return r.ok ? r.json() : null; }).catch(function () { return null; }),
         fetch("data/geo/peaks-10m.json").then(function (r) { return r.ok ? r.json() : null; }).catch(function () { return null; }),
+        fetch("data/geo/places_de.json").then(function (r) { return r.ok ? r.json() : null; }).catch(function () { return null; }),
       ]).then(function (extras10) {
         if (extras10[0]) result.lakes10m = fixD3Winding(extras10[0]);
         if (extras10[1]) result.rivers10m = extras10[1];
         if (extras10[2]) result.peaks10m = extras10[2];
+        if (extras10[3]) {
+          const rawPlaces = extras10[3];
+          result.places = {
+            cities: Array.isArray(rawPlaces.cities)
+              ? rawPlaces.cities.map(function (c) {
+                  return { name: c[0], lon: c[1], lat: c[2], pop: c[3], tier: c[4] };
+                })
+              : [],
+            regions: Array.isArray(rawPlaces.regions)
+              ? rawPlaces.regions.map(function (r) {
+                  return { name: r[0], lon: r[1], lat: r[2], scalerank: r[3], kind: r[4] };
+                })
+              : [],
+          };
+        }
         window.dispatchEvent(new CustomEvent("lukb_geo_extras_ready"));
       });
       return result;
@@ -665,6 +681,30 @@
       const markerR = 4.8 / k;
       const markerFontSize = 19.0 / k;
 
+      // Sichtbarer Viewport in Basis-SVG-Koordinaten für kontextabhängiges Label-Ranking
+      const vw = (viewport && viewport.clientWidth) || BASE_W;
+      const vh = (viewport && viewport.clientHeight) || cfg.viewport_height || 416;
+      const sliceScale = Math.max(vw / BASE_W, vh / BASE_H);
+      const offsetX = (vw - BASE_W * sliceScale) / 2;
+      const offsetY = (vh - BASE_H * sliceScale) / 2;
+      const svgVisX = -offsetX / sliceScale;
+      const svgVisY = -offsetY / sliceScale;
+      const svgVisW = vw / sliceScale;
+      const svgVisH = vh / sliceScale;
+      const tx = currentTransform.x || 0;
+      const ty = currentTransform.y || 0;
+      const visMinX = (svgVisX - tx) / k;
+      const visMinY = (svgVisY - ty) / k;
+      const visMaxX = (svgVisX + svgVisW - tx) / k;
+      const visMaxY = (svgVisY + svgVisH - ty) / k;
+      function isInViewport(px, py) {
+        return isFinite(px) && isFinite(py) &&
+          px >= visMinX && px <= visMaxX &&
+          py >= visMinY && py <= visMaxY;
+      }
+      let placedInViewportCount = 0;
+      const MIN_VIEWPORT_LABELS = 7;
+
       // Kollisions-Boxen im skalierten ViewBox-Raum (px)
       const placedBoxes = [];
       function overlapsAny(box) {
@@ -706,6 +746,7 @@
         const p = d ? pointProjCache.get(d) : null;
         if (p && isFinite(p.x) && isFinite(p.y)) {
           placedBoxes.push(makeRightBox(p.x, p.y, d.label || "", 19.0, 4.8));
+          if (isInViewport(p.x, p.y)) placedInViewportCount += 1;
         }
       });
 
@@ -734,7 +775,7 @@
           const geom = featureGeomCache.get(d);
           const area = (geom && geom.area) || 0;
           const centroid = geom && geom.centroid;
-          if (area * k * k < 180 || !centroid || !isFinite(centroid[0])) {
+          if (area * k * k < 180 || !centroid || !isInViewport(centroid[0], centroid[1])) {
             item.el.setAttribute("opacity", "0");
             return;
           }
@@ -743,45 +784,118 @@
             item.el.setAttribute("opacity", "0");
           } else {
             placedBoxes.push(box);
+            placedInViewportCount += 1;
             item.el.setAttribute("opacity", "1");
           }
         });
       }
 
-      // Priorität 4: Städte-Punkte & Labels (Tier 1 -> Tier 2 -> Tier 3)
-      mapLayer.selectAll("circle.map-city-dot")
-        .attr("r", dotR)
-        .attr("fill", pal.cityDot);
-      mapLayer.selectAll("text.map-city-label")
-        .attr("dx", 5.5 / k)
-        .attr("dy", 5.6 / k)
-        .attr("font-size", cityFontSize + "px")
-        .attr("fill", pal.cityLabel);
+      // Priorität 4: Inseln & geografische Regionen im aktuellen Ausschnitt
+      const regionFontSize = 17.5 / k;
+      const placedRegions = [];
+      if (cfg.show_labels || cfg.show_cities) {
+        const regionSource = (geoRef.places && geoRef.places.regions) || [];
+        for (let i = 0; i < regionSource.length && placedRegions.length < 6; i++) {
+          const r = regionSource[i];
+          const p = pointProjCache.get(r);
+          if (!p || !isInViewport(p.x, p.y)) continue;
+          if (k < 2.2 && r.scalerank > 2 && placedInViewportCount >= MIN_VIEWPORT_LABELS) continue;
+          const box = makeCenteredBox(p.x, p.y, r.name, 17.5);
+          if (!overlapsAny(box)) {
+            placedBoxes.push(box);
+            placedRegions.push(r);
+            placedInViewportCount += 1;
+          }
+        }
+      }
+      const regionsLayer = mapLayer.select("g.map-regions-layer");
+      if (!regionsLayer.empty()) {
+        const regSel = regionsLayer.selectAll("text.map-region-label")
+          .data(placedRegions, function (d) { return d.name + "_" + d.lon + "_" + d.lat; });
+        regSel.exit().remove();
+        regSel.enter()
+          .append("text")
+          .attr("class", "map-region-label")
+          .attr("text-anchor", "middle")
+          .attr("font-style", "italic")
+          .attr("font-weight", "500")
+          .attr("pointer-events", "none")
+          .merge(regSel)
+          .attr("x", function (d) { return pointProjCache.get(d).x; })
+          .attr("y", function (d) { return pointProjCache.get(d).y; })
+          .attr("font-size", regionFontSize + "px")
+          .attr("fill", pal.countryLabel)
+          .attr("opacity", "0.88")
+          .text(function (d) { return d.name; });
+      }
 
-      const cityNodes = [];
-      mapLayer.selectAll("g.map-city").each(function (d) {
-        cityNodes.push({ el: this, d: d });
-      });
-      cityNodes.sort(function (a, b) { return (a.d.tier || 3) - (b.d.tier || 3); });
-      cityNodes.forEach(function (item) {
-        const d = item.d;
-        const p = d ? pointProjCache.get(d) : null;
-        const zoomOk = cfg.show_cities &&
-          !(d.tier === 1 && k < 1.5) &&
-          !(d.tier === 2 && k < 2.6) &&
-          !(d.tier === 3 && k < 5.5);
-        if (!zoomOk || !p || !isFinite(p.x) || !isFinite(p.y)) {
-          item.el.style.display = "none";
-          return;
+      // Priorität 5: Städte-Punkte & Labels (kontextabhängig nach Viewport-Relevanz & Mindestdichte)
+      const placedCities = [];
+      if (cfg.show_cities) {
+        const citySource = (geoRef.places && geoRef.places.cities && geoRef.places.cities.length > 0)
+          ? geoRef.places.cities
+          : (geoRef.labels.cities || []);
+        const visibleCities = [];
+        for (let i = 0; i < citySource.length; i++) {
+          const c = citySource[i];
+          const p = pointProjCache.get(c);
+          if (!p || !isInViewport(p.x, p.y)) continue;
+          visibleCities.push(c);
         }
-        const box = makeRightBox(p.x, p.y, d.name, 17.0, 3.2);
-        if (overlapsAny(box)) {
-          item.el.style.display = "none";
-        } else {
-          placedBoxes.push(box);
-          item.el.style.display = "";
+        visibleCities.sort(function (a, b) {
+          const ta = a.tier || 3;
+          const tb = b.tier || 3;
+          if (ta !== tb) return ta - tb;
+          return (b.pop || 0) - (a.pop || 0);
+        });
+        const MAX_CITIES_IN_VIEW = 18;
+        for (let i = 0; i < visibleCities.length && placedCities.length < MAX_CITIES_IN_VIEW; i++) {
+          const c = visibleCities[i];
+          const t = c.tier || 3;
+          const tierZoomOk =
+            !(t === 1 && k < 1.5) &&
+            !(t === 2 && k < 2.6) &&
+            !(t === 3 && k < 5.5) &&
+            !(t >= 4 && k < 9.0);
+          // Wenn im aktuellen Ausschnitt noch zu wenige Labels stehen, kleinere Orte/Städte nachrücken lassen
+          if (!tierZoomOk && placedInViewportCount >= MIN_VIEWPORT_LABELS) continue;
+          const p = pointProjCache.get(c);
+          const box = makeRightBox(p.x, p.y, c.name, 17.0, 3.2);
+          if (!overlapsAny(box)) {
+            placedBoxes.push(box);
+            placedCities.push(c);
+            placedInViewportCount += 1;
+          }
         }
-      });
+      }
+      const citiesLayer = mapLayer.select("g.map-cities-layer");
+      if (!citiesLayer.empty()) {
+        const citySel = citiesLayer.selectAll("g.map-city")
+          .data(placedCities, function (d) { return d.name + "_" + d.lon + "_" + d.lat; });
+        citySel.exit().remove();
+        const cityEnter = citySel.enter()
+          .append("g")
+          .attr("class", "map-city")
+          .attr("pointer-events", "none");
+        cityEnter.append("circle").attr("class", "map-city-dot");
+        cityEnter.append("text")
+          .attr("class", "map-city-label")
+          .attr("font-weight", "400");
+        const cityMerged = cityEnter.merge(citySel)
+          .attr("transform", function (d) {
+            const p = pointProjCache.get(d);
+            return "translate(" + p.x.toFixed(2) + "," + p.y.toFixed(2) + ")";
+          });
+        cityMerged.select("circle.map-city-dot")
+          .attr("r", dotR)
+          .attr("fill", pal.cityDot);
+        cityMerged.select("text.map-city-label")
+          .attr("dx", 5.5 / k)
+          .attr("dy", 5.6 / k)
+          .attr("font-size", cityFontSize + "px")
+          .attr("fill", pal.cityLabel)
+          .text(function (d) { return d.name; });
+      }
 
       // Priorität 5: Ozean-/Meeres-Labels
       const oceanSel = mapLayer.selectAll("text.map-ocean-label")
@@ -1384,28 +1498,22 @@
         .attr("pointer-events", "none")
         .text(function (d) { return d.name; });
 
-      // Städte
-      const cityGroups = mapLayer.selectAll("g.map-city")
-        .data(geoRef.labels.cities || [])
-        .enter()
-        .append("g")
-        .attr("class", "map-city")
-        .attr("transform", function (d) {
-          const p = projection([d.lon, d.lat]);
-          if (p) {
-            pointProjCache.set(d, { x: p[0], y: p[1] });
-            return "translate(" + p[0].toFixed(2) + "," + p[1].toFixed(2) + ")";
-          }
-          pointProjCache.set(d, { x: NaN, y: NaN });
-          return "translate(-9999,-9999)";
-        })
-        .attr("pointer-events", "none");
+      // Inseln / Regionen & Städte für aktuelle Projektion vorprojizieren (DOM wird dynamisch pro Viewport befüllt)
+      const regionSource = (geoRef.places && geoRef.places.regions) || [];
+      regionSource.forEach(function (d) {
+        const p = projection([d.lon, d.lat]);
+        pointProjCache.set(d, p ? { x: p[0], y: p[1] } : { x: NaN, y: NaN });
+      });
+      mapLayer.append("g").attr("class", "map-regions-layer");
 
-      cityGroups.append("circle").attr("class", "map-city-dot");
-      cityGroups.append("text")
-        .attr("class", "map-city-label")
-        .attr("font-weight", "400")
-        .text(function (d) { return d.name; });
+      const citySource = (geoRef.places && geoRef.places.cities && geoRef.places.cities.length > 0)
+        ? geoRef.places.cities
+        : (geoRef.labels.cities || []);
+      citySource.forEach(function (d) {
+        const p = projection([d.lon, d.lat]);
+        pointProjCache.set(d, p ? { x: p[0], y: p[1] } : { x: NaN, y: NaN });
+      });
+      mapLayer.append("g").attr("class", "map-cities-layer");
 
       renderCustomMarkers();
       renderMarkerChips();
@@ -1451,7 +1559,7 @@
 
       currentTransform = d3.zoomIdentity;
       zoomBehavior = d3.zoom()
-        .scaleExtent([0.85, 45])
+        .scaleExtent([0.85, 120])
         .on("zoom", function (event) {
           currentTransform = event.transform;
           mapLayer.attr("transform", currentTransform.toString());
@@ -1533,6 +1641,7 @@
         }
         if (geoRef) {
           renderMapFeatures();
+          updateStylesAndLabels();
           if (!blk.asset_id) {
             scheduleExport();
           }
