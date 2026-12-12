@@ -24,16 +24,17 @@ from typing import Any
 from services.chart_common import (
     FONT_BODY,
     FONT_HEADING,
+    LegendLayout,
     ThreadSafeSvgCache,
     _build_embedded_font_face_defs,
     _compute_nice_ticks,
     _estimate_label_width_px,
     _format_ch_number,
     _render_empty_state_svg,
-    compute_legend_item_positions,
     compute_plot_height_px,
     extract_series_chart_types,
     format_axis_ticks,
+    layout_legend_items,
     normalize_y_axis_config,
     parse_flexible_date,
     parse_number,
@@ -42,6 +43,7 @@ from services.chart_common import (
     resolve_explicit_legend_columns,
     resolve_legend_columns,
     resolve_show_legend,
+    wrap_label_lines,
 )
 
 
@@ -231,20 +233,46 @@ def _render_doughnut_pie_svg(
     _, target_plot_h = compute_plot_height_px(block_data, is_column)
 
     # Geometrie & Positionierung
-    bottom_legend_positions: list[tuple[float, int]] = []
+    legend_line_h = round(font_size_cat * 1.25, 1)
+    bottom_legend_layout: LegendLayout | None = None
+    right_legend_lines: list[list[str]] = []
+    right_row_y_offsets: dict[int, float] = {}
     if not show_legend:
         cx = 340.0
         r_outer = round(max(50.0, min(220.0, (target_plot_h - 30.0) / 2.0)), 1)
         cy = round(20.0 + r_outer, 1)
         svg_h = int(round(max(cy + r_outer + 20.0, target_plot_h + 24.0)))
     elif is_legend_right:
-        # Für jede Spalte die maximale Breite berechnen
+        left_pad = 16.0
+        circle_gap = 20.0
+        right_pad = 28.0
+        max_legend_w = svg_w - left_pad - circle_gap - right_pad - 120.0
+
+        # Spaltenanzahl ggf. automatisch reduzieren, damit Kreis + Legende in svg_w passen
+        eff_right_cols = max(1, min(legend_cols, len(slices)))
+        while eff_right_cols > 1:
+            test_widths = []
+            for c in range(eff_right_cols):
+                c_items = [slices[i] for i in range(c, len(slices), eff_right_cols)]
+                if c_items:
+                    max_c_w = max(
+                        _estimate_label_width_px(f"{l} ({(v / total_sum) * 100.0:.1f} %)", font_size_cat) * 1.05
+                        for l, v in c_items
+                    )
+                    test_widths.append(max_c_w + 28.0)
+                else:
+                    test_widths.append(40.0)
+            if sum(test_widths) + (eff_right_cols - 1) * 16.0 <= max_legend_w:
+                break
+            eff_right_cols -= 1
+
+        legend_cols = eff_right_cols
         col_needed_widths = []
         for c in range(legend_cols):
             c_items = [slices[i] for i in range(c, len(slices), legend_cols)]
             if c_items:
                 max_c_w = max(
-                    _estimate_label_width_px(f"{l} ({(v / total_sum) * 100.0:.1f} %)", font_size_cat)
+                    _estimate_label_width_px(f"{l} ({(v / total_sum) * 100.0:.1f} %)", font_size_cat) * 1.05
                     for l, v in c_items
                 )
                 col_needed_widths.append(max_c_w + 28.0)
@@ -252,9 +280,39 @@ def _render_doughnut_pie_svg(
                 col_needed_widths.append(40.0)
 
         legend_needed_w = sum(col_needed_widths) + max(0, legend_cols - 1) * 16.0
-        left_pad = 16.0
-        circle_gap = 20.0
-        right_pad = 28.0
+        if legend_needed_w > max_legend_w and legend_cols == 1:
+            col_needed_widths = [max_legend_w]
+            legend_needed_w = max_legend_w
+
+        # Zeilenumbrüche pro Eintrag innerhalb seiner Spalte berechnen
+        total_legend_rows = math.ceil(len(slices) / legend_cols)
+        right_row_max_lines: dict[int, int] = {}
+        for idx, (label, val) in enumerate(slices):
+            c_idx = idx % legend_cols
+            r_idx = idx // legend_cols
+            pct_str = f"{(val / total_sum) * 100.0:.1f} %"
+            avail_w = max(40.0, col_needed_widths[c_idx] - 28.0 + 1.0)
+            wrap_input = f"{label} ({pct_str.replace(' ', '\u00a0')})"
+            lines = [
+                ln.replace("\u00a0", " ")
+                for ln in (
+                    wrap_label_lines(
+                        wrap_input,
+                        avail_w,
+                        font_size_cat,
+                        max_lines=3,
+                        width_factor=1.05,
+                    )
+                    or [wrap_input]
+                )
+            ]
+            right_legend_lines.append(lines)
+            right_row_max_lines[r_idx] = max(right_row_max_lines.get(r_idx, 1), len(lines))
+
+        acc_y = 0.0
+        for r_idx in range(total_legend_rows):
+            right_row_y_offsets[r_idx] = acc_y
+            acc_y += row_height + max(0, right_row_max_lines.get(r_idx, 1) - 1) * legend_line_h
 
         max_circle_w = max(80.0, svg_w - left_pad - circle_gap - right_pad - legend_needed_w)
         max_r_from_w = max_circle_w / 2.0
@@ -264,8 +322,7 @@ def _render_doughnut_pie_svg(
         cx = round(left_pad + r_outer, 1)
         lx = round(cx + r_outer + circle_gap, 1)
 
-        total_legend_rows = math.ceil(len(slices) / legend_cols)
-        legend_total_h = total_legend_rows * row_height
+        legend_total_h = acc_y
         plot_h = max(target_plot_h, 2.0 * r_outer + 24.0, legend_total_h + 24.0)
         top_pad = 18.0
         center_y = top_pad + plot_h / 2.0
@@ -282,18 +339,20 @@ def _render_doughnut_pie_svg(
 
         legend_left_x = 0.0
         usable_w = svg_w - legend_left_x
-        item_widths = [
-            22.0 + _estimate_label_width_px(f"{l} ({(v / total_sum) * 100.0:.1f} %)", font_size_cat)
-            for l, v in slices
-        ]
-        bottom_legend_positions = compute_legend_item_positions(
-            item_widths=item_widths,
+        bottom_legend_layout = layout_legend_items(
+            labels=[f"{l} ({((v / total_sum) * 100.0):.1f}\u00a0%)" for l, v in slices],
+            font_size=font_size_cat,
             max_width=usable_w,
+            icon_area_width=22.0,
             item_gap=24.0 if is_column else 18.0,
+            row_gap=row_height,
+            line_height=legend_line_h,
             explicit_columns=explicit_leg_cols,
+            max_lines=3,
         )
-        total_legend_rows = (max(r for _, r in bottom_legend_positions) + 1) if bottom_legend_positions else 0
-        legend_total_h = total_legend_rows * row_height
+        for item in bottom_legend_layout.items:
+            item.lines = [ln.replace("\u00a0", " ") for ln in item.lines]
+        legend_total_h = bottom_legend_layout.total_height + row_height
         svg_h = int(round(max(legend_start_y + legend_total_h + 16.0, target_plot_h + legend_total_h + 40.0)))
 
     r_inner = r_outer * (hole_pct / 100.0)
@@ -362,6 +421,35 @@ def _render_doughnut_pie_svg(
     # Legende berechnen
     legend_elements: list[str] = []
 
+    def _format_pie_legend_text(x_pos: float, y_pos: float, lines: list[str], raw_lbl: str, pct_str: str) -> str:
+        pct_suffix = f"({pct_str})"
+        if len(lines) <= 1:
+            safe_lbl = html.escape(raw_lbl)
+            return (
+                f'    <text x="{x_pos:.1f}" y="{y_pos:.1f}" font-size="{font_size_cat}" fill="#002855" font-family="{FONT_HEADING}">'
+                f'{safe_lbl} <tspan font-family="{FONT_BODY}" fill="#5A687C">{pct_suffix}</tspan></text>'
+            )
+        tspans: list[str] = []
+        for l_i, line in enumerate(lines):
+            dy_attr = "0" if l_i == 0 else f"{legend_line_h:.1f}"
+            if l_i == len(lines) - 1 and line.endswith(pct_suffix):
+                prefix = line[: -len(pct_suffix)]
+                if prefix:
+                    tspans.append(f'<tspan x="{x_pos:.1f}" dy="{dy_attr}">{html.escape(prefix)}</tspan>')
+                    tspans.append(
+                        f'<tspan font-family="{FONT_BODY}" fill="#5A687C">{html.escape(pct_suffix)}</tspan>'
+                    )
+                else:
+                    tspans.append(
+                        f'<tspan x="{x_pos:.1f}" dy="{dy_attr}" font-family="{FONT_BODY}" fill="#5A687C">{html.escape(pct_suffix)}</tspan>'
+                    )
+            else:
+                tspans.append(f'<tspan x="{x_pos:.1f}" dy="{dy_attr}">{html.escape(line)}</tspan>')
+        return (
+            f'    <text x="{x_pos:.1f}" y="{y_pos:.1f}" font-size="{font_size_cat}" fill="#002855" font-family="{FONT_HEADING}">'
+            f'{"".join(tspans)}</text>'
+        )
+
     if not show_legend:
         pass
     elif is_legend_right:
@@ -371,35 +459,31 @@ def _render_doughnut_pie_svg(
             r_idx = idx // legend_cols
             col_offset = sum(col_needed_widths[k] + 16.0 for k in range(c_idx))
             item_lx = lx + col_offset
-            ly = legend_start_y + r_idx * row_height
+            ly = legend_start_y + right_row_y_offsets.get(r_idx, r_idx * row_height)
             pct_str = f"{(val / total_sum) * 100.0:.1f} %"
-            safe_lbl = html.escape(label)
 
             legend_elements.append(
                 f'    <rect x="{item_lx:.1f}" y="{ly - 13:.1f}" width="14" height="14" rx="2" fill="{color}"/>'
             )
             legend_elements.append(
-                f'    <text x="{item_lx + 22:.1f}" y="{ly:.1f}" font-size="{font_size_cat}" fill="#002855" font-family="{FONT_HEADING}">'
-                f'{safe_lbl} <tspan font-family="{FONT_BODY}" fill="#5A687C">({pct_str})</tspan></text>'
+                _format_pie_legend_text(item_lx + 22.0, ly, right_legend_lines[idx], label, pct_str)
             )
-        svg_h = max(svg_h, int(round(cy + r_outer + 25.0)), int(round(legend_start_y + total_legend_rows * row_height + 20.0)))
-    else:
+        svg_h = max(svg_h, int(round(cy + r_outer + 25.0)), int(round(legend_start_y + legend_total_h + 20.0)))
+    elif bottom_legend_layout and bottom_legend_layout.items:
         for idx, (label, val) in enumerate(slices):
             color = active_palette[idx % len(active_palette)]
-            x_off, r_idx = bottom_legend_positions[idx]
-            clx = legend_left_x + x_off
-            ly = legend_start_y + r_idx * row_height
+            leg_item = bottom_legend_layout.items[idx]
+            clx = legend_left_x + leg_item.x_offset
+            ly = legend_start_y + leg_item.y_offset
             pct_str = f"{(val / total_sum) * 100.0:.1f} %"
-            safe_lbl = html.escape(label)
 
             legend_elements.append(
                 f'    <rect x="{clx:.1f}" y="{ly - 13:.1f}" width="14" height="14" rx="2" fill="{color}"/>'
             )
             legend_elements.append(
-                f'    <text x="{clx + 22:.1f}" y="{ly:.1f}" font-size="{font_size_cat}" fill="#002855" font-family="{FONT_HEADING}">'
-                f'{safe_lbl} <tspan font-family="{FONT_BODY}" fill="#5A687C">({pct_str})</tspan></text>'
+                _format_pie_legend_text(clx + 22.0, ly, leg_item.lines, label, pct_str)
             )
-        svg_h = max(svg_h, int(round(legend_start_y + total_legend_rows * row_height + 15.0)))
+        svg_h = max(svg_h, int(round(legend_start_y + bottom_legend_layout.total_height + row_height + 15.0)))
 
     # SVG assembeln (Kein Text im Loch des Pie/Doughnut)
     svg_parts: list[str] = [
@@ -414,78 +498,6 @@ def _render_doughnut_pie_svg(
     svg_parts.extend(legend_elements)
     svg_parts.append("</svg>")
     return "\n".join(svg_parts)
-
-
-def _split_long_category_word(word: str, max_w: float, font_size: float) -> list[str]:
-    """Teilt ein überlanges Wort mit Trennstrichen auf, sodass Teilstücke max_w nicht überschreiten."""
-    if _estimate_label_width_px(word, font_size) <= max_w:
-        return [word]
-    if "-" in word:
-        parts = word.split("-")
-        res: list[str] = []
-        curr = ""
-        for i, p in enumerate(parts):
-            suffix = "-" if i < len(parts) - 1 else ""
-            test_str = curr + p + suffix
-            if curr and _estimate_label_width_px(test_str, font_size) > max_w:
-                res.append(curr)
-                curr = p + suffix
-            else:
-                curr = test_str
-        if curr:
-            res.append(curr)
-        return res
-
-    chunks: list[str] = []
-    curr = ""
-    for ch in word:
-        if curr and _estimate_label_width_px(curr + ch + "-", font_size) > max_w:
-            chunks.append(curr + "-")
-            curr = ch
-        else:
-            curr += ch
-    if curr:
-        chunks.append(curr)
-    return chunks
-
-
-def _wrap_category_label(text: str, max_width_px: float, font_size: float, max_lines: int = 3) -> list[str]:
-    """
-    Bricht überlange Kategorienbeschriftungen intelligent auf mehrere Zeilen um.
-    Verhindert Abschneiden mit Auslassungspunkten und nutzt verfügbare Zeilenbreite.
-    """
-    text = text.strip()
-    if not text:
-        return []
-    if _estimate_label_width_px(text, font_size) <= max_width_px:
-        return [text]
-
-    raw_words = text.split()
-    atomic_tokens: list[str] = []
-    for w in raw_words:
-        if _estimate_label_width_px(w, font_size) > max_width_px:
-            atomic_tokens.extend(_split_long_category_word(w, max_width_px, font_size))
-        else:
-            atomic_tokens.append(w)
-
-    lines: list[str] = []
-    curr = ""
-    for tok in atomic_tokens:
-        sep = "" if curr.endswith("-") else (" " if curr else "")
-        test_str = curr + sep + tok
-        if curr and _estimate_label_width_px(test_str, font_size) > max_width_px:
-            lines.append(curr)
-            curr = tok
-        else:
-            curr = test_str
-    if curr:
-        lines.append(curr)
-
-    if len(lines) > max_lines:
-        lines = lines[:max_lines]
-        lines[-1] = lines[-1].rstrip("- ") + "…"
-
-    return lines
 
 
 def _extract_active_category_series_and_rows(
@@ -592,14 +604,18 @@ def _build_category_chart_legend(
     legend_left_x = 0.0
     explicit_leg_cols = resolve_explicit_legend_columns(block_data)
     legend_row_gap = 28.0 if is_column else 22.0
-    item_widths = [22.0 + _estimate_label_width_px(lbl, legend_font_size) for _, lbl in legend_items]
-    positions = compute_legend_item_positions(
-        item_widths=item_widths,
+    legend_line_h = round(legend_font_size * 1.25, 1)
+    legend_layout = layout_legend_items(
+        labels=[lbl for _, lbl in legend_items],
+        font_size=legend_font_size,
         max_width=plot_right - legend_left_x,
+        icon_area_width=22.0,
         item_gap=24.0 if is_column else 18.0,
+        row_gap=legend_row_gap,
+        line_height=legend_line_h,
         explicit_columns=explicit_leg_cols,
+        max_lines=3,
     )
-    legend_rows = max(r for _, r in positions) + 1
 
     desired_gap = 32.0 if is_column else 22.0
     external_gap = 12.0 if is_column else 8.0
@@ -607,19 +623,30 @@ def _build_category_chart_legend(
     legend_start_y = round(legend_top + 13.0, 1)
 
     for idx, (item_color, raw_lbl) in enumerate(legend_items):
-        x_off, r_idx = positions[idx]
-        lx = legend_left_x + x_off
-        ly = legend_start_y + r_idx * legend_row_gap
-        safe_lbl = html.escape(raw_lbl)
+        leg_item = legend_layout.items[idx]
+        lx = legend_left_x + leg_item.x_offset
+        ly = legend_start_y + leg_item.y_offset
+        text_x = lx + 22.0
         legend_elements.append(
             f'    <rect x="{lx:.1f}" y="{ly - 12:.1f}" width="14" height="14" rx="2" fill="{item_color}"/>'
         )
-        legend_elements.append(
-            f'    <text x="{lx + 22:.1f}" y="{ly:.1f}" font-size="{legend_font_size}" fill="#002855" font-family="{FONT_HEADING}">'
-            f'{safe_lbl}</text>'
-        )
+        if len(leg_item.lines) <= 1:
+            safe_lbl = html.escape(leg_item.lines[0] if leg_item.lines else raw_lbl)
+            legend_elements.append(
+                f'    <text x="{text_x:.1f}" y="{ly:.1f}" font-size="{legend_font_size}" fill="#002855" font-family="{FONT_HEADING}">'
+                f'{safe_lbl}</text>'
+            )
+        else:
+            tspans = [
+                f'<tspan x="{text_x:.1f}" dy="{0 if l_i == 0 else legend_line_h:.1f}">{html.escape(line)}</tspan>'
+                for l_i, line in enumerate(leg_item.lines)
+            ]
+            legend_elements.append(
+                f'    <text x="{text_x:.1f}" y="{ly:.1f}" font-size="{legend_font_size}" fill="#002855" font-family="{FONT_HEADING}">'
+                f'{"".join(tspans)}</text>'
+            )
 
-    legend_bottom = legend_start_y + (legend_rows - 1) * legend_row_gap + 4.0
+    legend_bottom = legend_start_y + legend_layout.total_height + 4.0
     internal_bottom_pad = max(10.0, desired_gap - external_gap)
     svg_h = int(round(legend_bottom + internal_bottom_pad))
     return legend_elements, svg_h
@@ -705,7 +732,7 @@ def _render_vertical_category_bar_svg(
     label_line_h = round(cat_label_font_size * 1.15, 1)
 
     wrapped_categories: list[list[str]] = [
-        _wrap_category_label(cat["category"], max_label_w, cat_label_font_size, max_lines=3)
+        wrap_label_lines(cat["category"], max_label_w, cat_label_font_size, max_lines=3)
         for cat in categories
     ]
     max_label_lines = max((len(lines) for lines in wrapped_categories), default=1)

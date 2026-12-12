@@ -1126,6 +1126,120 @@ def test_custom_chart_timeseries_multi_chart_types():
     assert "fill-opacity=" not in svg_line_only
 
 
+def test_adaptive_legend_wrapping_and_column_downgrade():
+    """Prüft automatisches Spalten-Downgrade und mehrzeiligen Umbruch für lange Legendeneinträge."""
+    import re
+    from services.chart_common import layout_legend_items
+
+    # 1. layout_legend_items: explizit 3 Spalten werden bei zu langen Labels automatisch reduziert
+    long_labels = [
+        "Schweizerische Eidgenossenschaft 10J Staatsanleihen",
+        "Europäische Zentralbank Einlagenfazilität Leitzins",
+        "US Federal Reserve Funds Target Rate Upper Bound",
+    ]
+    layout_3_req = layout_legend_items(
+        labels=long_labels,
+        font_size=20.5,
+        max_width=620.0,
+        icon_area_width=32.0,
+        explicit_columns=3,
+    )
+    assert layout_3_req.effective_columns == 1
+    assert len(layout_3_req.items) == 3
+    assert layout_3_req.items[0].x_offset == 0.0
+    assert layout_3_req.items[1].y_offset > layout_3_req.items[0].y_offset
+    assert layout_3_req.items[2].y_offset > layout_3_req.items[1].y_offset
+
+    # 2. Überlanger Einzeleintrag (> max_width) wird in mehrere Zeilen umgebrochen
+    very_long = "Sehr langer Legendeneintrag für ein globales Multi-Asset-Portfolio mit Währungsabsicherung in CHF"
+    layout_wrap = layout_legend_items(
+        labels=[very_long, "Kurz"],
+        font_size=20.5,
+        max_width=500.0,
+        icon_area_width=32.0,
+        row_gap=29.0,
+        line_height=25.6,
+        explicit_columns=None,
+    )
+    assert len(layout_wrap.items[0].lines) >= 2
+    assert layout_wrap.items[1].y_offset >= 29.0 + 25.6
+
+    # 3. Timeseries-Chart: Keine harte Kappung mehr bei 27/34 Zeichen
+    tsv_ts = (
+        "Datum\tS1\tS2\n"
+        "2023-01-01\t100\t105\n"
+        "2024-01-01\t110\t115\n"
+    )
+    lbl_s1 = "Renditeentwicklung Schweizer Aktienmarkt (SPI Total Return Index)"
+    lbl_s2 = "Renditeentwicklung Globale Staatsanleihen währungsgesichert CHF"
+    blk_ts_short = {
+        "id": "blk_ts_leg_short",
+        "type": "custom_chart",
+        "chart_type": "timeseries",
+        "layout": "column",
+        "raw_tsv": tsv_ts,
+        "series": [
+            {"field": "S1", "label": "SPI", "chart_type": "line", "enabled": True},
+            {"field": "S2", "label": "Anleihen", "chart_type": "line", "enabled": True},
+        ],
+    }
+    blk_ts_long = {
+        "id": "blk_ts_leg_long",
+        "type": "custom_chart",
+        "chart_type": "timeseries",
+        "layout": "column",
+        "legend_columns": 2,
+        "raw_tsv": tsv_ts,
+        "series": [
+            {"field": "S1", "label": lbl_s1, "chart_type": "line", "enabled": True},
+            {"field": "S2", "label": lbl_s2, "chart_type": "line", "enabled": True},
+        ],
+    }
+    svg_ts_short = generate_custom_chart_svg(blk_ts_short, embed_fonts=False)
+    svg_ts_long = generate_custom_chart_svg(blk_ts_long, embed_fonts=False)
+    assert "Renditeentwicklung Schweizer Aktienmarkt" in svg_ts_long
+    assert "Index)" in svg_ts_long
+    assert "währungsgesichert CHF" in svg_ts_long
+    assert "<tspan" in svg_ts_long
+    h_short = int(re.search(r'height="([0-9]+)"', svg_ts_short).group(1))
+    h_long = int(re.search(r'height="([0-9]+)"', svg_ts_long).group(1))
+    assert h_long > h_short
+
+    # 4. Category-Bar & Doughnut (bottom + right) brechen lange Legendeneinträge sauber um
+    blk_cat_long = {
+        "id": "blk_cat_leg_long",
+        "type": "custom_chart",
+        "chart_type": "category_bar",
+        "layout": "column",
+        "legend_columns": 2,
+        "raw_tsv": f"Kat\t{lbl_s1}\t{lbl_s2}\n2023\t10\t20\n2024\t15\t25\n",
+    }
+    svg_cat_long = generate_custom_chart_svg(blk_cat_long, embed_fonts=False)
+    assert "Renditeentwicklung Schweizer Aktienmarkt" in svg_cat_long
+    assert "Index)" in svg_cat_long
+    assert "<tspan" in svg_cat_long
+
+    blk_donut_right = {
+        "id": "blk_donut_leg_right",
+        "type": "custom_chart",
+        "chart_type": "doughnut",
+        "layout": "page",
+        "legend_position": "right",
+        "legend_columns": 2,
+        "raw_tsv": (
+            "Kat\tAnteil\n"
+            f"{lbl_s1}\t55\n"
+            f"{lbl_s2}\t45\n"
+        ),
+    }
+    svg_donut_right = generate_custom_chart_svg(blk_donut_right, embed_fonts=False)
+    assert "Renditeentwicklung" in svg_donut_right
+    assert "Aktienmarkt" in svg_donut_right
+    assert "Index)" in svg_donut_right
+    assert "55.0 %" in svg_donut_right
+    assert "45.0 %" in svg_donut_right
+
+
 if __name__ == "__main__":
     test_parsing_helpers()
     test_auto_detection()

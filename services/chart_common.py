@@ -15,6 +15,7 @@ import math
 import re
 import threading
 from collections import OrderedDict
+from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -167,6 +168,225 @@ def resolve_show_legend(block_data: dict[str, Any]) -> bool:
     if leg_cols is not None and (leg_cols == 0 or (isinstance(leg_cols, str) and leg_cols.strip().lower() == "none")):
         return False
     return True
+
+
+@dataclass
+class LegendLayoutItem:
+    x_offset: float
+    y_offset: float
+    lines: list[str]
+
+
+@dataclass
+class LegendLayout:
+    items: list[LegendLayoutItem]
+    total_height: float
+    effective_columns: int | None
+
+
+def split_long_label_word(
+    word: str,
+    max_w: float,
+    font_size: float,
+    width_factor: float = 1.0,
+) -> list[str]:
+    """Teilt ein überlanges Wort mit Trennstrichen auf, sodass Teilstücke `max_w` nicht überschreiten."""
+    if _estimate_label_width_px(word, font_size) * width_factor <= max_w:
+        return [word]
+    if "-" in word:
+        parts = word.split("-")
+        res: list[str] = []
+        curr = ""
+        for i, p in enumerate(parts):
+            suffix = "-" if i < len(parts) - 1 else ""
+            test_str = curr + p + suffix
+            if curr and _estimate_label_width_px(test_str, font_size) * width_factor > max_w:
+                res.append(curr)
+                curr = p + suffix
+            else:
+                curr = test_str
+        if curr:
+            res.append(curr)
+        return res
+
+    chunks: list[str] = []
+    curr = ""
+    for ch in word:
+        if curr and _estimate_label_width_px(curr + ch + "-", font_size) * width_factor > max_w:
+            chunks.append(curr + "-")
+            curr = ch
+        else:
+            curr += ch
+    if curr:
+        chunks.append(curr)
+    return chunks
+
+
+def wrap_label_lines(
+    text: str,
+    max_width_px: float,
+    font_size: float,
+    max_lines: int = 3,
+    width_factor: float = 1.0,
+) -> list[str]:
+    """
+    Bricht überlange Beschriftungen (Kategorien oder Legendeneinträge) intelligent auf mehrere Zeilen um.
+    Verhindert hartes Abschneiden und nutzt die verfügbare Breite.
+    """
+    text = text.strip()
+    if not text:
+        return []
+    if max_width_px <= 0.0 or _estimate_label_width_px(text, font_size) * width_factor <= max_width_px:
+        return [text]
+
+    raw_words = [w for w in text.split(" ") if w]
+    atomic_tokens: list[str] = []
+    for w in raw_words:
+        if _estimate_label_width_px(w, font_size) * width_factor > max_width_px:
+            atomic_tokens.extend(split_long_label_word(w, max_width_px, font_size, width_factor=width_factor))
+        else:
+            atomic_tokens.append(w)
+
+    lines: list[str] = []
+    curr = ""
+    for tok in atomic_tokens:
+        sep = "" if curr.endswith("-") else (" " if curr else "")
+        test_str = curr + sep + tok
+        if curr and _estimate_label_width_px(test_str, font_size) * width_factor > max_width_px:
+            lines.append(curr)
+            curr = tok
+        else:
+            curr = test_str
+    if curr:
+        lines.append(curr)
+
+    if len(lines) > max_lines:
+        lines = lines[:max_lines]
+        lines[-1] = lines[-1].rstrip("- ") + "…"
+
+    return lines
+
+
+def layout_legend_items(
+    labels: list[str],
+    font_size: float,
+    max_width: float,
+    icon_area_width: float,
+    item_gap: float = 22.0,
+    row_gap: float = 28.0,
+    line_height: float | None = None,
+    explicit_columns: int | None = None,
+    max_lines: int = 3,
+    width_factor: float = 1.05,
+) -> LegendLayout:
+    """
+    Berechnet Positionen und ggf. mehrzeilige Umbrüche für horizontale Legendeneinträge.
+
+    - Bei `explicit_columns >= 1`: Reduziert die Spaltenzahl automatisch, falls die Einträge
+      sonst die `max_width` sprengen würden. Passt ein Eintrag auch bei 1 Spalte nicht in
+      `max_width`, wird er innerhalb der Spalte umgebrochen.
+    - Bei `explicit_columns is None` (Auto): Kompaktes Flow-Wrap; Einträge, die breiter als
+      `max_width` sind, werden umgebrochen.
+    - Mehrzeilige Zeilen erhöhen dynamisch den vertikalen Abstand zur nächsten Legend-Zeile.
+    """
+    if not labels:
+        return LegendLayout(items=[], total_height=0.0, effective_columns=explicit_columns)
+
+    eff_line_h = line_height if line_height is not None else round(font_size * 1.25, 1)
+    item_widths = [
+        icon_area_width + _estimate_label_width_px(lbl, font_size) * width_factor
+        for lbl in labels
+    ]
+
+    placements: list[tuple[float, int, float]] = []  # (x_offset, row_idx, max_text_w)
+    effective_cols: int | None = None
+
+    if explicit_columns is None:
+        cur_x = 0.0
+        row_idx = 0
+        for w in item_widths:
+            if cur_x > 0.0 and cur_x + w > max_width:
+                row_idx += 1
+                cur_x = 0.0
+            avail_text_w = max(40.0, max_width - cur_x - icon_area_width + 1.0)
+            placements.append((cur_x, row_idx, avail_text_w))
+            cur_x += w + item_gap
+    else:
+        cols = max(1, min(explicit_columns, len(labels)))
+        min_gap = min(item_gap, 10.0)
+        while cols > 1:
+            col_widths = [
+                max(item_widths[i] for i in range(c, len(item_widths), cols))
+                for c in range(cols)
+            ]
+            if sum(col_widths) + (cols - 1) * min_gap <= max_width:
+                break
+            cols -= 1
+        effective_cols = cols
+
+        if cols == 1:
+            avail_text_w = max(40.0, max_width - icon_area_width)
+            placements = [(0.0, idx, avail_text_w) for idx in range(len(labels))]
+        else:
+            col_widths = [
+                max(item_widths[i] for i in range(c, len(item_widths), cols))
+                for c in range(cols)
+            ]
+            total_w = sum(col_widths) + (cols - 1) * item_gap
+            eff_gap = item_gap
+            if total_w > max_width:
+                avail_for_gaps = max(0.0, max_width - sum(col_widths))
+                eff_gap = avail_for_gaps / (cols - 1) if avail_for_gaps > 0.0 else 8.0
+
+            col_x: list[float] = []
+            acc = 0.0
+            for c in range(cols):
+                col_x.append(acc)
+                acc += col_widths[c] + eff_gap
+
+            for idx in range(len(labels)):
+                c = idx % cols
+                r = idx // cols
+                avail_text_w = max(40.0, col_widths[c] - icon_area_width + 1.0)
+                placements.append((col_x[c], r, avail_text_w))
+
+    wrapped_per_item: list[list[str]] = []
+    max_row = 0
+    row_max_lines: dict[int, int] = {}
+    for idx, lbl in enumerate(labels):
+        _, r_idx, avail_text_w = placements[idx]
+        lines = wrap_label_lines(
+            lbl,
+            avail_text_w,
+            font_size,
+            max_lines=max_lines,
+            width_factor=width_factor,
+        )
+        if not lines:
+            lines = [lbl]
+        wrapped_per_item.append(lines)
+        max_row = max(max_row, r_idx)
+        row_max_lines[r_idx] = max(row_max_lines.get(r_idx, 1), len(lines))
+
+    row_y_offsets: dict[int, float] = {}
+    acc_y = 0.0
+    for r_idx in range(max_row + 1):
+        row_y_offsets[r_idx] = acc_y
+        extra_lines = max(0, row_max_lines.get(r_idx, 1) - 1)
+        acc_y += row_gap + extra_lines * eff_line_h
+
+    last_extra_h = max(0, row_max_lines.get(max_row, 1) - 1) * eff_line_h
+    total_height = row_y_offsets[max_row] + last_extra_h
+
+    items = [
+        LegendLayoutItem(
+            x_offset=placements[idx][0],
+            y_offset=row_y_offsets[placements[idx][1]],
+            lines=wrapped_per_item[idx],
+        )
+        for idx in range(len(labels))
+    ]
+    return LegendLayout(items=items, total_height=total_height, effective_columns=effective_cols)
 
 
 def compute_legend_item_positions(
@@ -1023,26 +1243,26 @@ def render_timeseries_svg(
     legend_start_y = x_axis_label_y + (34.0 if is_column_layout else 27.0)
 
     legend_left_x = 0.0
-    max_label_chars = 27 if is_column_layout else 34
     icon_w = 24.0 if is_column_layout else 19.0
     icon_h = 13.0 if is_column_layout else 11.0
     icon_text_gap = 8.0
     legend_item_gap = 24.0 if is_column_layout else 18.0
+    legend_line_h = round(legend_font_size * 1.25, 1)
 
-    legend_positions: list[tuple[float, int]] = []
+    legend_layout: LegendLayout | None = None
     if show_legend and resolved_series:
-        leg_widths = [
-            icon_w + icon_text_gap + _estimate_label_width_px(s["label"][:max_label_chars], legend_font_size)
-            for s in resolved_series
-        ]
-        legend_positions = compute_legend_item_positions(
-            item_widths=leg_widths,
+        legend_layout = layout_legend_items(
+            labels=[s["label"] for s in resolved_series],
+            font_size=legend_font_size,
             max_width=plot_right - legend_left_x,
+            icon_area_width=icon_w + icon_text_gap,
             item_gap=legend_item_gap,
+            row_gap=legend_row_gap,
+            line_height=legend_line_h,
             explicit_columns=explicit_leg_cols,
+            max_lines=3,
         )
-        legend_rows = max(r for _, r in legend_positions) + 1
-        svg_h = int(round(legend_start_y + (legend_rows - 1) * legend_row_gap + (10.0 if is_column_layout else 8.0)))
+        svg_h = int(round(legend_start_y + legend_layout.total_height + (10.0 if is_column_layout else 8.0)))
     else:
         svg_h = int(round(x_axis_label_y + (12.0 if is_column_layout else 10.0)))
 
@@ -1323,17 +1543,17 @@ def render_timeseries_svg(
     svg_parts.append("  </g>")
 
     # Legende
-    if show_legend and legend_positions:
+    if show_legend and legend_layout and legend_layout.items:
         svg_parts.append(
             f'  <g font-family="{FONT_HEADING}" font-weight="{FONT_WEIGHT_HEADING}" font-size="{legend_font_size}" fill="#1A2433">'
         )
         for idx, s in enumerate(resolved_series):
-            x_off, row_num = legend_positions[idx]
-            lx = legend_left_x + x_off
-            ly = legend_start_y + row_num * legend_row_gap
+            leg_item = legend_layout.items[idx]
+            lx = legend_left_x + leg_item.x_offset
+            ly = legend_start_y + leg_item.y_offset
             col = s["color"]
             ctypes = s["chart_types_set"]
-            lbl = html.escape(s["label"][:max_label_chars])
+            lines = leg_item.lines
 
             icon_top = ly - icon_h + 1.0
 
@@ -1372,7 +1592,15 @@ def render_timeseries_svg(
                 )
 
             text_x = lx + icon_w + icon_text_gap
-            svg_parts.append(f'    <text x="{text_x:.1f}" y="{ly:.1f}">{lbl}</text>')
+            if len(lines) <= 1:
+                lbl = html.escape(lines[0] if lines else s["label"])
+                svg_parts.append(f'    <text x="{text_x:.1f}" y="{ly:.1f}">{lbl}</text>')
+            else:
+                tspans = [
+                    f'<tspan x="{text_x:.1f}" dy="{0 if l_i == 0 else legend_line_h:.1f}">{html.escape(line)}</tspan>'
+                    for l_i, line in enumerate(lines)
+                ]
+                svg_parts.append(f'    <text x="{text_x:.1f}" y="{ly:.1f}">{"".join(tspans)}</text>')
         svg_parts.append("  </g>")
 
     svg_parts.append("</svg>")
