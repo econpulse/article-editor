@@ -282,16 +282,18 @@
     if (typeof c.k !== "number" || !isFinite(c.k)) c.k = 3.2;
     if (typeof c.tx !== "number" || !isFinite(c.tx)) c.tx = null;
     if (typeof c.ty !== "number" || !isFinite(c.ty)) c.ty = null;
+    if (!Array.isArray(c.rotate) || c.rotate.length !== 2) c.rotate = [-10, -25];
     return c;
   }
 
-  function createProjection(projType) {
+  function createProjection(projType, rotate) {
     const d3 = window.d3;
     if (projType === "mercator") {
       return d3.geoMercator().scale(120).translate([BASE_W / 2, BASE_H / 2 + 28]);
     }
     if (projType === "orthographic") {
-      return d3.geoOrthographic().scale(190).translate([BASE_W / 2, BASE_H / 2]).rotate([-10, -25]);
+      const r = Array.isArray(rotate) && rotate.length === 2 ? rotate : [-10, -25];
+      return d3.geoOrthographic().scale(190).translate([BASE_W / 2, BASE_H / 2]).rotate([r[0], r[1], 0]);
     }
     // Default: Natural Earth
     return d3.geoNaturalEarth1().scale(142).translate([BASE_W / 2, BASE_H / 2 + 8]);
@@ -540,9 +542,13 @@
     viewport.appendChild(zoomControls);
 
     const DEFAULT_HINT_TEXT = "Ziehen: Verschieben • Mausrad: Zoom • Klick auf Land: 1× Hervorheben, 2× Ausschneiden, 3× Normal";
+    const ORTHO_HINT_TEXT = "Ziehen: Globus drehen • Mausrad: Zoom • Klick auf Land: 1× Hervorheben, 2× Ausschneiden, 3× Normal";
+    function getDefaultHintText() {
+      return cfg.projection === "orthographic" ? ORTHO_HINT_TEXT : DEFAULT_HINT_TEXT;
+    }
     const hintBadge = document.createElement("div");
     hintBadge.className = "map-hint-badge";
-    hintBadge.textContent = DEFAULT_HINT_TEXT;
+    hintBadge.textContent = getDefaultHintText();
     viewport.appendChild(hintBadge);
 
     const scaleBarEl = document.createElement("div");
@@ -763,6 +769,14 @@
           px >= visMinX && px <= visMaxX &&
           py >= visMinY && py <= visMaxY;
       }
+      const isOrtho = cfg.projection === "orthographic";
+      const orthoCenter = (isOrtho && projection)
+        ? (function () { const r = projection.rotate(); return [-r[0], -r[1]]; })()
+        : null;
+      function isGeoVisible(lon, lat) {
+        if (!isOrtho || !orthoCenter) return true;
+        return d3.geoDistance([lon, lat], orthoCenter) <= (Math.PI / 2 - 0.02);
+      }
       let placedInViewportCount = 0;
       const MIN_VIEWPORT_LABELS = 7;
 
@@ -812,7 +826,12 @@
         .attr("stroke-width", 3.8 / k)
         .attr("paint-order", "stroke");
       mapLayer.selectAll("g.map-custom-marker").each(function (d) {
-        const p = d ? pointProjCache.get(d) : null;
+        if (!d || !isGeoVisible(d.lon, d.lat)) {
+          this.style.display = "none";
+          return;
+        }
+        this.style.display = "";
+        const p = pointProjCache.get(d);
         if (p && isFinite(p.x) && isFinite(p.y)) {
           placedBoxes.push(makeRightBox(p.x, p.y, d.label || "", 19.0, 4.8));
           if (isInViewport(p.x, p.y)) placedInViewportCount += 1;
@@ -873,6 +892,7 @@
         for (let i = 0; i < regionSource.length && placedRegions.length < 6; i++) {
           const r = regionSource[i];
           if (!isInViewport(r._px, r._py)) continue;
+          if (!isGeoVisible(r.lon, r.lat)) continue;
           if (isIsolatedMode && !isPointInIsolatedCountries(r.lon, r.lat)) continue;
           if (k < 2.2 && r.scalerank > 2 && placedInViewportCount >= MIN_VIEWPORT_LABELS) continue;
           const box = makeCenteredBox(r._px, r._py, r.name, 17.5);
@@ -915,6 +935,7 @@
         for (let i = 0; i < citySource.length; i++) {
           const c = citySource[i];
           if (!isInViewport(c._px, c._py)) continue;
+          if (!isGeoVisible(c.lon, c.lat)) continue;
           if (isIsolatedMode && !isPointInIsolatedCountries(c.lon, c.lat)) continue;
           const t = c.tier || 3;
           const tierZoomOk =
@@ -1036,7 +1057,7 @@
       if (cfg.show_oceans && !isIsolatedMode) {
         oceanSel.each(function (d) {
           const p = d ? pointProjCache.get(d) : null;
-          if ((d.tier === 2 && k < 1.8) || !p || !isFinite(p.x) || !isFinite(p.y)) {
+          if (!d || !isGeoVisible(d.lon, d.lat) || (d.tier === 2 && k < 1.8) || !p || !isFinite(p.x) || !isFinite(p.y)) {
             this.setAttribute("opacity", "0");
             return;
           }
@@ -1517,6 +1538,15 @@
       const p = REGION_PRESETS[presetKey];
       if (!p || !d3Svg || !zoomBehavior || !projection) return;
       const d3 = window.d3;
+      if (cfg.projection === "orthographic") {
+        cfg.rotate = [-p.lon, -p.lat];
+        renderMapFeatures();
+        const tOrtho = d3.zoomIdentity
+          .translate(BASE_W / 2 * (1 - p.k), BASE_H / 2 * (1 - p.k))
+          .scale(p.k);
+        d3Svg.call(zoomBehavior.transform, tOrtho);
+        return;
+      }
       const pt = projection([p.lon, p.lat]);
       if (!pt) return;
       const t = d3.zoomIdentity
@@ -1529,11 +1559,19 @@
       }
     }
 
+    function getProjectionCacheKey() {
+      if (cfg.projection === "orthographic") {
+        return "ortho_" + cfg.rotate[0].toFixed(2) + "_" + cfg.rotate[1].toFixed(2);
+      }
+      return cfg.projection;
+    }
+
     function renderMapFeatures() {
       if (!geoRef || !d3Svg) return;
       const d3 = window.d3;
-      projection = createProjection(cfg.projection);
+      projection = createProjection(cfg.projection, cfg.rotate);
       pathGen = d3.geoPath().projection(projection);
+      const projKey = getProjectionCacheKey();
 
       mapLayer.selectAll("*").remove();
 
@@ -1610,8 +1648,8 @@
       if (activeLakes && activeLakes.features) {
         activeLakes.features.forEach(function (f) {
           const existing = featureGeomCache.get(f);
-          if (!existing || existing.proj !== cfg.projection) {
-            featureGeomCache.set(f, { bounds: pathGen.bounds(f), proj: cfg.projection });
+          if (!existing || existing.proj !== projKey) {
+            featureGeomCache.set(f, { bounds: pathGen.bounds(f), proj: projKey });
           }
         });
         mapLayer.selectAll("path.map-lake")
@@ -1628,8 +1666,8 @@
       if (activeRivers && activeRivers.features) {
         activeRivers.features.forEach(function (f) {
           const existing = featureGeomCache.get(f);
-          if (!existing || existing.proj !== cfg.projection) {
-            featureGeomCache.set(f, { bounds: pathGen.bounds(f), proj: cfg.projection });
+          if (!existing || existing.proj !== projKey) {
+            featureGeomCache.set(f, { bounds: pathGen.bounds(f), proj: projKey });
           }
         });
         mapLayer.selectAll("path.map-river")
@@ -1644,12 +1682,12 @@
       // Länder-Labels & Bounding-Boxes für schnelles Culling vorberechnen
       activeFeatures.forEach(function (f) {
         const existing = featureGeomCache.get(f);
-        if (!existing || existing.proj !== cfg.projection) {
+        if (!existing || existing.proj !== projKey) {
           featureGeomCache.set(f, {
             area: pathGen.area(f) || 0,
             centroid: pathGen.centroid(f),
             bounds: pathGen.bounds(f),
-            proj: cfg.projection,
+            proj: projKey,
           });
         }
       });
@@ -1692,11 +1730,11 @@
       // Inseln / Regionen & Städte für aktuelle Projektion vorprojizieren (DOM wird dynamisch pro Viewport befüllt)
       const regionSource = (geoRef.places && geoRef.places.regions) || [];
       regionSource.forEach(function (d) {
-        if (d._proj !== cfg.projection) {
+        if (d._proj !== projKey) {
           const p = projection([d.lon, d.lat]);
           d._px = p ? p[0] : NaN;
           d._py = p ? p[1] : NaN;
-          d._proj = cfg.projection;
+          d._proj = projKey;
         }
       });
       mapLayer.append("g").attr("class", "map-regions-layer");
@@ -1705,11 +1743,11 @@
         ? geoRef.places.cities
         : (geoRef.labels.cities || []);
       citySource.forEach(function (d) {
-        if (d._proj !== cfg.projection) {
+        if (d._proj !== projKey) {
           const p = projection([d.lon, d.lat]);
           d._px = p ? p[0] : NaN;
           d._py = p ? p[1] : NaN;
-          d._proj = cfg.projection;
+          d._proj = projKey;
         }
       });
       mapLayer.append("g").attr("class", "map-cities-layer");
@@ -1766,6 +1804,13 @@
       currentTransform = d3.zoomIdentity;
       zoomBehavior = d3.zoom()
         .scaleExtent([0.85, 120])
+        .filter(function (event) {
+          // Im Globus-Modus: Drag dreht die Kugel (via d3.drag), Rad/Buttons zoomen
+          if (cfg.projection === "orthographic" && event.type === "mousedown") {
+            return false;
+          }
+          return !event.ctrlKey && !event.button;
+        })
         .on("zoom", function (event) {
           currentTransform = event.transform;
           mapLayer.attr("transform", currentTransform.toString());
@@ -1795,13 +1840,102 @@
 
       d3Svg.call(zoomBehavior);
 
+      // Globus-Rotation per Maus-Drag im Orthographic-Modus
+      let orthoDragRaf = null;
+      let orthoDidDrag = false;
+      function updateGlobePathsInPlace() {
+        if (!mapLayer || !projection || !pathGen) return;
+        const projKey = getProjectionCacheKey();
+        mapLayer.select(".map-sphere").attr("d", pathGen);
+        mapLayer.select(".map-graticule").attr("d", pathGen);
+        mapLayer.selectAll("path.map-country").attr("d", pathGen);
+        mapLayer.selectAll("path.map-relief").attr("d", pathGen);
+        mapLayer.selectAll("path.map-lake").attr("d", pathGen);
+        mapLayer.selectAll("path.map-river").attr("d", pathGen);
+        mapLayer.selectAll("defs clipPath path").attr("d", pathGen);
+        mapLayer.selectAll("path.map-country").each(function (f) {
+          featureGeomCache.set(f, {
+            area: pathGen.area(f) || 0,
+            centroid: pathGen.centroid(f),
+            bounds: pathGen.bounds(f),
+            proj: projKey,
+          });
+        });
+        mapLayer.selectAll("text.map-country-label")
+          .attr("x", function (d) { const g = featureGeomCache.get(d); return g && g.centroid && isFinite(g.centroid[0]) ? g.centroid[0] : -9999; })
+          .attr("y", function (d) { const g = featureGeomCache.get(d); return g && g.centroid && isFinite(g.centroid[1]) ? g.centroid[1] : -9999; });
+        mapLayer.selectAll("text.map-ocean-label").each(function (d) {
+          const p = projection([d.lon, d.lat]);
+          pointProjCache.set(d, { x: p ? p[0] : NaN, y: p ? p[1] : NaN });
+          this.setAttribute("x", p ? p[0] : -9999);
+          this.setAttribute("y", p ? p[1] : -9999);
+        });
+        const regSrc = (geoRef && geoRef.places && geoRef.places.regions) || [];
+        regSrc.forEach(function (d) {
+          const p = projection([d.lon, d.lat]);
+          d._px = p ? p[0] : NaN;
+          d._py = p ? p[1] : NaN;
+          d._proj = projKey;
+        });
+        const citSrc = (geoRef && geoRef.places && geoRef.places.cities && geoRef.places.cities.length > 0)
+          ? geoRef.places.cities
+          : ((geoRef && geoRef.labels && geoRef.labels.cities) || []);
+        citSrc.forEach(function (d) {
+          const p = projection([d.lon, d.lat]);
+          d._px = p ? p[0] : NaN;
+          d._py = p ? p[1] : NaN;
+          d._proj = projKey;
+        });
+        mapLayer.selectAll("g.map-custom-marker").attr("transform", function (d) {
+          const p = projection([d.lon, d.lat]);
+          pointProjCache.set(d, p ? { x: p[0], y: p[1] } : { x: NaN, y: NaN });
+          return p ? ("translate(" + p[0].toFixed(2) + "," + p[1].toFixed(2) + ")") : "translate(-9999,-9999)";
+        });
+        updateStylesAndLabels();
+      }
+
+      const globeDragBehavior = d3.drag()
+        .filter(function (event) {
+          return cfg.projection === "orthographic" && !markerMode && !event.button;
+        })
+        .on("start", function () {
+          orthoDidDrag = false;
+        })
+        .on("drag", function (event) {
+          if (cfg.projection !== "orthographic" || !projection) return;
+          if (Math.abs(event.dx) > 0 || Math.abs(event.dy) > 0) orthoDidDrag = true;
+          const kVal = currentTransform ? currentTransform.k : 1;
+          const sens = 0.35 / Math.max(0.6, kVal);
+          cfg.rotate[0] = cfg.rotate[0] + event.dx * sens;
+          cfg.rotate[1] = Math.max(-85, Math.min(85, cfg.rotate[1] - event.dy * sens));
+          projection.rotate([cfg.rotate[0], cfg.rotate[1], 0]);
+          if (!orthoDragRaf) {
+            orthoDragRaf = requestAnimationFrame(function () {
+              orthoDragRaf = null;
+              updateGlobePathsInPlace();
+            });
+          }
+        })
+        .on("end", function () {
+          if (orthoDragRaf) {
+            cancelAnimationFrame(orthoDragRaf);
+            orthoDragRaf = null;
+          }
+          if (orthoDidDrag) {
+            updateGlobePathsInPlace();
+            updateHillshadeOverlay();
+            markViewPending();
+          }
+        });
+      d3Svg.call(globeDragBehavior);
+
       markerBtn.addEventListener("click", function () {
         markerMode = !markerMode;
         markerBtn.classList.toggle("active", markerMode);
         viewport.classList.toggle("marker-mode", markerMode);
         hintBadge.textContent = markerMode
           ? "Auf die Karte klicken, um einen Marker + Text zu setzen"
-          : DEFAULT_HINT_TEXT;
+          : getDefaultHintText();
       });
 
       d3Svg.on("click", function (event) {
@@ -1826,7 +1960,7 @@
         markerMode = false;
         markerBtn.classList.remove("active");
         viewport.classList.remove("marker-mode");
-        hintBadge.textContent = DEFAULT_HINT_TEXT;
+        hintBadge.textContent = getDefaultHintText();
       });
 
       loadGeoData()
@@ -1886,6 +2020,7 @@
 
     projSel.addEventListener("change", function () {
       cfg.projection = projSel.value;
+      hintBadge.textContent = getDefaultHintText();
       renderMapFeatures();
       applyRegionPreset("world", false);
       scheduleExport();
