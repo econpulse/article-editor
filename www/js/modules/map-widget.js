@@ -650,17 +650,15 @@
         })
         .attr("fill", function (d) {
           const nameEn = (d.properties && d.properties.name) || "";
-          return hiSet.has(nameEn) ? pal.highlight : pal.land;
+          return (hiSet.has(nameEn) || isoSet.has(nameEn)) ? pal.highlight : pal.land;
         })
         .attr("stroke", function (d) {
           const nameEn = (d.properties && d.properties.name) || "";
-          if (hiSet.has(nameEn)) return pal.highlightStroke;
-          return pal.border;
+          return (hiSet.has(nameEn) || isoSet.has(nameEn)) ? pal.highlightStroke : pal.border;
         })
         .attr("stroke-width", function (d) {
           const nameEn = (d.properties && d.properties.name) || "";
-          if (hiSet.has(nameEn)) return 1.25 / k;
-          return (isIsolatedMode && isoSet.has(nameEn) ? 1.15 : 0.95) / k;
+          return ((hiSet.has(nameEn) || isoSet.has(nameEn)) ? 1.25 : 0.95) / k;
         });
 
       // ClipPath für Hillshade, Relief, Seen & Flüsse im Ausschnitt-Modus auf isolierte Länder begrenzen
@@ -804,14 +802,15 @@
         .style("display", cfg.show_labels ? null : "none")
         .attr("fill", function (d) {
           const nameEn = (d.properties && d.properties.name) || "";
-          return hiSet.has(nameEn) ? "#FFFFFF" : pal.countryLabel;
+          return (hiSet.has(nameEn) || isoSet.has(nameEn)) ? "#FFFFFF" : pal.countryLabel;
         })
         .attr("font-size", countryFontSize + "px");
 
       if (cfg.show_labels) {
         const countryNodes = [];
         countrySel.each(function (d) {
-          countryNodes.push({ el: this, d: d, hi: hiSet.has((d.properties && d.properties.name) || "") });
+          const nameEn = (d.properties && d.properties.name) || "";
+          countryNodes.push({ el: this, d: d, hi: hiSet.has(nameEn) || isoSet.has(nameEn) });
         });
         countryNodes.sort(function (a, b) {
           if (a.hi !== b.hi) return a.hi ? -1 : 1;
