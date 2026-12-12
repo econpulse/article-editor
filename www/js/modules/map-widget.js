@@ -625,7 +625,9 @@
       const isoSet = new Set(cfg.isolated_countries || []);
       const isIsolatedMode = isoSet.size > 0;
       const landClipId = "lukb-land-clip-" + blk.id;
+      const hiClipId = "lukb-hi-clip-" + blk.id;
       const isolatedFeatures = [];
+      const highlightedFeatures = [];
 
       if (d3Svg) {
         d3Svg.style("background", isIsolatedMode ? "#FFFFFF" : pal.water);
@@ -648,8 +650,11 @@
           return (isoSet.has(nameEn) || hiSet.has(nameEn)) ? null : "none";
         })
         .each(function (d) {
-          if (!isIsolatedMode) return;
           const nameEn = (d.properties && d.properties.name) || "";
+          if (hiSet.has(nameEn)) {
+            highlightedFeatures.push(d);
+          }
+          if (!isIsolatedMode) return;
           if (isoSet.has(nameEn) || hiSet.has(nameEn)) {
             isolatedFeatures.push(d);
           }
@@ -679,6 +684,14 @@
         const cpSel = clipEl.selectAll("path").data(clipPaths);
         cpSel.exit().remove();
         cpSel.enter().append("path").merge(cpSel).attr("d", pathGen);
+      }
+
+      // ClipPath für hervorgehobene Länder (weisse Labels inkl. Wortwechsel an Ländergrenzen)
+      const hiClipEl = mapLayer.select("#" + hiClipId);
+      if (!hiClipEl.empty() && pathGen) {
+        const hiCpSel = hiClipEl.selectAll("path").data(highlightedFeatures);
+        hiCpSel.exit().remove();
+        hiCpSel.enter().append("path").merge(hiCpSel).attr("d", pathGen);
       }
 
       // Vektor-Relief (Gebirge, Hochplateaus, Wüsten, Becken)
@@ -959,6 +972,59 @@
           .attr("font-size", cityFontSize + "px")
           .attr("fill", pal.cityLabel)
           .text(function (d) { return d.name; });
+      }
+
+      // Weisser Label-Overlay geclippt auf hervorgehobene Länder (wechselt mid-word an Ländergrenzen!)
+      const hiOverlay = mapLayer.select("g.map-hi-labels-overlay");
+      if (!hiOverlay.empty()) {
+        if (highlightedFeatures.length === 0) {
+          hiOverlay.style("display", "none");
+          hiOverlay.selectAll("*").remove();
+        } else {
+          hiOverlay.style("display", null);
+          const hiRegSel = hiOverlay.selectAll("text.map-region-label-hi")
+            .data(placedRegions, function (d) { return d.name + "_" + d.lon + "_" + d.lat; });
+          hiRegSel.exit().remove();
+          hiRegSel.enter()
+            .append("text")
+            .attr("class", "map-region-label-hi")
+            .attr("text-anchor", "middle")
+            .attr("font-style", "italic")
+            .attr("font-weight", "500")
+            .attr("pointer-events", "none")
+            .merge(hiRegSel)
+            .attr("x", function (d) { return d._px; })
+            .attr("y", function (d) { return d._py; })
+            .attr("font-size", regionFontSize + "px")
+            .attr("fill", "#FFFFFF")
+            .attr("opacity", "0.95")
+            .text(function (d) { return d.name; });
+
+          const hiCitySel = hiOverlay.selectAll("g.map-city-hi")
+            .data(placedCities, function (d) { return d.name + "_" + d.lon + "_" + d.lat; });
+          hiCitySel.exit().remove();
+          const hiCityEnter = hiCitySel.enter()
+            .append("g")
+            .attr("class", "map-city-hi")
+            .attr("pointer-events", "none");
+          hiCityEnter.append("circle").attr("class", "map-city-dot-hi");
+          hiCityEnter.append("text")
+            .attr("class", "map-city-label-hi")
+            .attr("font-weight", "400");
+          const hiCityMerged = hiCityEnter.merge(hiCitySel)
+            .attr("transform", function (d) {
+              return "translate(" + d._px.toFixed(2) + "," + d._py.toFixed(2) + ")";
+            });
+          hiCityMerged.select("circle.map-city-dot-hi")
+            .attr("r", dotR)
+            .attr("fill", "#FFFFFF");
+          hiCityMerged.select("text.map-city-label-hi")
+            .attr("dx", 5.5 / k)
+            .attr("dy", 5.6 / k)
+            .attr("font-size", cityFontSize + "px")
+            .attr("fill", "#FFFFFF")
+            .text(function (d) { return d.name; });
+        }
       }
 
       // Priorität 5: Ozean-/Meeres-Labels
@@ -1523,14 +1589,16 @@
 
       // Alpha-Raster-Relief (Shaded Relief über Ländern, exakt auf Landmasse geclippt, unter Seen/Flüssen/Labels)
       const landClipId = "lukb-land-clip-" + blk.id;
+      const hiClipId = "lukb-hi-clip-" + blk.id;
+      const defs = mapLayer.append("defs");
       if (geoRef.land50m) {
-        mapLayer.append("defs")
-          .append("clipPath")
+        defs.append("clipPath")
           .attr("id", landClipId)
           .append("path")
           .datum(geoRef.land50m)
           .attr("d", pathGen);
       }
+      defs.append("clipPath").attr("id", hiClipId);
       hillshadeEl = mapLayer.append("image")
         .attr("class", "map-hillshade")
         .attr("clip-path", geoRef.land50m ? "url(#" + landClipId + ")" : null)
@@ -1645,6 +1713,11 @@
         }
       });
       mapLayer.append("g").attr("class", "map-cities-layer");
+      mapLayer.append("g")
+        .attr("class", "map-hi-labels-overlay")
+        .attr("clip-path", "url(#" + hiClipId + ")")
+        .attr("pointer-events", "none")
+        .style("display", "none");
 
       renderCustomMarkers();
       renderIsolatedChips();
