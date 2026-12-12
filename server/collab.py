@@ -53,7 +53,8 @@ async def _safe_send_custom_message(
         ACTIVE_PEERS.pop(session_id, None)
         return False
     except Exception as exc:
-        logger.debug("Fehler beim Senden von %s an Session %s: %s", msg_type, session_id, exc)
+        logger.debug("Fehler beim Senden von %s an Session %s — entferne Peer: %s", msg_type, session_id, exc)
+        ACTIVE_PEERS.pop(session_id, None)
         return False
 
 
@@ -143,12 +144,19 @@ def register_peer(
     }
 
 
-async def cleanup_peer(session_id: str) -> None:
+def remove_peer_sync(session_id: str) -> str:
+    """Entfernt eine Session synchron aus ACTIVE_PEERS und liefert ihre letzte Artikel-ID."""
+    old_info = ACTIVE_PEERS.pop(session_id, None)
+    return str((old_info or {}).get("article_id") or "")
+
+
+async def cleanup_peer(session_id: str, prev_article_id: str = "") -> None:
     """Entfernt eine beendete Session und informiert andere Co-Autoren."""
     old_info = ACTIVE_PEERS.pop(session_id, None)
-    if old_info and old_info.get("article_id"):
+    aid = str((old_info or {}).get("article_id") or prev_article_id or "")
+    if aid:
         try:
-            await broadcast_presence(old_info["article_id"])
+            await broadcast_presence(aid)
         except Exception:
             pass
     try:
@@ -314,6 +322,56 @@ async def enforce_article_access_revoked(article_id: str, target_user: str) -> i
     return len(affected_sessions)
 
 
+async def revoke_all_sessions_for_user(target_user: str) -> int:
+    """
+    Trennt bei Deaktivierung eines Benutzerkontos sofort alle laufenden Sessions dieses Benutzers
+    von ihrem aktiven Artikel und informiert die Clients.
+    """
+    target_uid = normalize_user_id(target_user)
+    if not target_uid:
+        return 0
+
+    affected: list[tuple[str, dict[str, Any], str]] = []
+    affected_articles: set[str] = set()
+    for sid, info in list(ACTIVE_PEERS.items()):
+        if normalize_user_id(info.get("user")) == target_uid:
+            prev_aid = str(info.get("article_id") or "")
+            info["article_id"] = ""
+            info["focused_target"] = ""
+            if prev_aid:
+                affected_articles.add(prev_aid)
+            revoke_cb = info.get("revoke_cb")
+            if callable(revoke_cb):
+                try:
+                    revoke_cb(prev_aid)
+                except Exception:
+                    pass
+            affected.append((sid, info, prev_aid))
+
+    for sid, info, prev_aid in affected:
+        sess: Session | None = info.get("session")
+        if sess is not None:
+            await _safe_send_custom_message(
+                sid,
+                sess,
+                "lukb_access_revoked",
+                {
+                    "article_id": prev_aid,
+                    "message": "Ihr Benutzerkonto wurde deaktiviert.",
+                    "next_article_id": "",
+                    "articles": [],
+                    "active_peers_by_article": {},
+                },
+            )
+
+    for aid in affected_articles:
+        await broadcast_presence(aid)
+    if affected:
+        await broadcast_global_presence()
+
+    return len(affected)
+
+
 async def transfer_block_lock(requester_session_id: str, block_id: str) -> None:
     """Überträgt den aktiven Bearbeitungs-Fokus (Soft-Lock) eines Blocks an den anfragenden Co-Autor."""
     req_info = ACTIVE_PEERS.get(requester_session_id)
@@ -422,10 +480,16 @@ async def broadcast_presence(article_id: str) -> None:
     if not article_id:
         return
     peers = get_article_peers(article_id)
+    perm_cache: dict[str, bool] = {}
     send_tasks = []
     for sid, info in list(ACTIVE_PEERS.items()):
         if info.get("article_id") == article_id:
-            if not await asyncio.to_thread(check_article_permission, article_id, info.get("user"), "read"):
+            uid = normalize_user_id(info.get("user"))
+            if uid not in perm_cache:
+                perm_cache[uid] = await asyncio.to_thread(
+                    check_article_permission, article_id, info.get("user"), "read"
+                )
+            if not perm_cache[uid]:
                 continue
             sess: Session | None = info.get("session")
             if sess is not None:
@@ -460,9 +524,15 @@ async def broadcast_article_sync(
         for sid, info in list(ACTIVE_PEERS.items())
         if info.get("article_id") == article_id and (sid != sender_session_id or include_sender)
     ]
+    perm_cache: dict[str, bool] = {}
     targets = []
     for sid, info in candidates:
-        if await asyncio.to_thread(check_article_permission, article_id, info.get("user"), "read"):
+        uid = normalize_user_id(info.get("user"))
+        if uid not in perm_cache:
+            perm_cache[uid] = await asyncio.to_thread(
+                check_article_permission, article_id, info.get("user"), "read"
+            )
+        if perm_cache[uid]:
             targets.append((sid, info))
     if not targets:
         return
@@ -519,9 +589,15 @@ async def broadcast_preview_to_coauthors(
         and info.get("article_id") == doc.id
         and info.get("session") is not None
     ]
+    perm_cache: dict[str, bool] = {}
     coauthor_targets = []
     for sid, info in coauthor_candidates:
-        if await asyncio.to_thread(check_article_permission, doc.id, info.get("user"), "read"):
+        uid = normalize_user_id(info.get("user"))
+        if uid not in perm_cache:
+            perm_cache[uid] = await asyncio.to_thread(
+                check_article_permission, doc.id, info.get("user"), "read"
+            )
+        if perm_cache[uid]:
             coauthor_targets.append((sid, info))
     if not coauthor_targets:
         return

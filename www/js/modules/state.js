@@ -21,7 +21,7 @@
 
   function _isSafeHref(url) {
     const u = String(url || "").trim().toLowerCase();
-    if (!u) return false;
+    if (!u || u.startsWith("//") || u.startsWith("/\\")) return false;
     return u.startsWith("http://") || u.startsWith("https://") || u.startsWith("mailto:") || u.startsWith("#") || u.startsWith("/");
   }
 
@@ -1178,6 +1178,9 @@
   function flushAutosave(createRevision, revisionNote) {
     if (!state.article) return;
     if (state.editMode === "readonly") return;
+    if (typeof E.flushPendingRichText === "function") {
+      E.flushPendingRichText();
+    }
     if (state.autosaveTimer) {
       clearTimeout(state.autosaveTimer);
       state.autosaveTimer = null;
@@ -1291,9 +1294,7 @@
     } else {
       state.isDirty = false;
       state.lastSavedSeq = state.editSeq;
-      state.currentFocusedTarget = "";
-    state.isIdle = false;
-    state.pendingSaveSeq = null;
+      state.pendingSaveSeq = null;
       const suffix = msg.merged ? " (mit Co-Autor zusammengeführt)" : "";
       setAutosaveIndicator("saved", "Gespeichert um " + (msg.saved_at || "") + suffix);
       for (let i = saveAckWaiters.length - 1; i >= 0; i--) {
@@ -1354,6 +1355,49 @@
       saveAckWaiters.push({ targetSeq: targetSeq, finish: finish });
       if (needsFlush) {
         flushAutosave(false);
+      }
+    });
+  }
+
+  function ensureSavedBeforeAction(timeoutMs) {
+    if (!state.article || state.editMode !== "direct") {
+      return Promise.resolve(true);
+    }
+    const needsFlush = state.isDirty || state.lastSavedSeq < state.editSeq;
+    const hasPendingSave =
+      state.pendingSaveSeq !== null && state.lastSavedSeq < state.pendingSaveSeq;
+    if (!needsFlush && !hasPendingSave) {
+      return Promise.resolve(true);
+    }
+    return new Promise(function (resolve) {
+      const targetSeq = state.editSeq;
+      let settled = false;
+      let timer = null;
+      const finish = function (confirmed) {
+        if (settled) return;
+        settled = true;
+        if (timer) clearTimeout(timer);
+        resolve(!!confirmed);
+      };
+      timer = setTimeout(function () {
+        const idx = saveAckWaiters.findIndex(function (w) {
+          return w.finish === finish;
+        });
+        if (idx >= 0) saveAckWaiters.splice(idx, 1);
+        finish(false);
+      }, timeoutMs || 2500);
+      saveAckWaiters.push({ targetSeq: targetSeq, finish: finish });
+      if (needsFlush) {
+        flushAutosave(false);
+      }
+    });
+  }
+
+  if (typeof window !== "undefined" && typeof window.addEventListener === "function") {
+    window.addEventListener("beforeunload", function (ev) {
+      if (state.article && state.isDirty && state.editMode === "direct") {
+        ev.preventDefault();
+        ev.returnValue = "";
       }
     });
   }
@@ -1959,6 +2003,12 @@
       });
       state.customChartTimers = {};
     }
+    if (Array.isArray(state.mapExportTimers)) {
+      state.mapExportTimers.forEach(function (tId) {
+        clearTimeout(tId);
+      });
+      state.mapExportTimers = [];
+    }
     state.currentFocusedTarget = "";
     state.isIdle = false;
     state.pendingSaveSeq = null;
@@ -1988,6 +2038,7 @@
     createSeriesTypeToggles: createSeriesTypeToggles,
     createSimpleLayoutSelect: createSimpleLayoutSelect,
     deepClone: deepClone,
+    ensureSavedBeforeAction: ensureSavedBeforeAction,
     ensureUndoToastContainer: ensureUndoToastContainer,
     escapeHtml: escapeHtml,
     flushAutosave: flushAutosave,
@@ -1998,6 +2049,7 @@
     getLatestPublishedItemsForBlock: getLatestPublishedItemsForBlock,
     handleAutosaveAck: handleAutosaveAck,
     hideUndoToast: hideUndoToast,
+    isSafeHref: _isSafeHref,
     markDirty: markDirty,
     notifyFocusTarget: notifyFocusTarget,
     parseDelimitedText: parseDelimitedText,

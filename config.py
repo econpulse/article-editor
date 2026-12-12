@@ -6,10 +6,13 @@ sowie einen lokalen Entwicklungs-Fallback, falls keine MSSQL-Umgebung konfigurie
 
 from __future__ import annotations
 
+import logging
 import os
 from pathlib import Path
 from urllib.parse import quote_plus
 from dotenv import load_dotenv
+
+_logger = logging.getLogger("lukb_cms.config")
 
 # Lade .env Datei falls lokal vorhanden
 load_dotenv()
@@ -21,6 +24,28 @@ FONTS_DIR = WWW_DIR / "fonts"
 DATA_DIR = BASE_DIR / "data"
 
 
+def is_mssql_configured() -> bool:
+    """
+    Prüft, ob ein echter MS SQL Server konfiguriert ist (Posit Connect / Workbench Produktion).
+    Liefert False bei lokaler Entwicklung/Testing mit SQLite-Fallback.
+    """
+    explicit = os.getenv("DATABASE_URL", "").lower()
+    if explicit:
+        return "mssql" in explicit
+    return bool(os.getenv("MSSQL_SERVER", "").strip())
+
+
+def is_connect_environment() -> bool:
+    """
+    Prüft, ob die Anwendung in Posit Connect oder Posit Workbench ausgeführt wird.
+    """
+    if os.getenv("RSTUDIO_PRODUCT", "").upper() == "CONNECT":
+        return True
+    if bool(os.getenv("CONNECT_SERVER", "").strip() or os.getenv("CONNECT_SERVER_URL", "").strip()):
+        return True
+    return is_mssql_configured()
+
+
 def _resolve_portal_dist_dir() -> Path:
     # 1. Explizit per Env gesetzt?
     env_dir = os.getenv("STATIC_PORTAL_DIR")
@@ -29,7 +54,7 @@ def _resolve_portal_dist_dir() -> Path:
 
     # 2. Auf Posit Connect / Workbench oder Server (MSSQL konfiguriert)?
     # Hier läuft die App im Produktionsmodus ohne --reload / WatchFiles.
-    if os.getenv("RSTUDIO_CONNECT") or os.getenv("CONNECT_SERVER") or os.getenv("MSSQL_HOST"):
+    if os.getenv("RSTUDIO_CONNECT") or os.getenv("MSSQL_HOST") or is_connect_environment():
         return (DATA_DIR / "static_portal_dist").resolve()
 
     # 3. Lokale Entwicklung / lokales Testing:
@@ -48,7 +73,7 @@ def _resolve_typst_cache_dir() -> Path:
     if env_dir:
         return Path(env_dir).resolve()
 
-    if os.getenv("RSTUDIO_CONNECT") or os.getenv("CONNECT_SERVER") or os.getenv("MSSQL_HOST") or os.getenv("MSSQL_SERVER"):
+    if os.getenv("RSTUDIO_CONNECT") or os.getenv("MSSQL_HOST") or is_connect_environment():
         return (DATA_DIR / "typst_cache").resolve()
 
     # Lokale Entwicklung: ausserhalb des Watch-Trees (OS Temp-Verzeichnis),
@@ -133,28 +158,6 @@ def build_database_url() -> tuple[str, str]:
 
 
 DATABASE_URL, DATABASE_BACKEND_LABEL = build_database_url()
-
-
-def is_mssql_configured() -> bool:
-    """
-    Prüft, ob ein echter MS SQL Server konfiguriert ist (Posit Connect / Workbench Produktion).
-    Liefert False bei lokaler Entwicklung/Testing mit SQLite-Fallback.
-    """
-    explicit = os.getenv("DATABASE_URL", "").lower()
-    if explicit:
-        return "mssql" in explicit
-    return bool(os.getenv("MSSQL_SERVER", "").strip())
-
-
-def is_connect_environment() -> bool:
-    """
-    Prüft, ob die Anwendung in Posit Connect oder Posit Workbench ausgeführt wird.
-    """
-    if os.getenv("RSTUDIO_PRODUCT", "").upper() == "CONNECT":
-        return True
-    if bool(os.getenv("CONNECT_SERVER", "").strip() or os.getenv("CONNECT_SERVER_URL", "").strip()):
-        return True
-    return is_mssql_configured()
 
 
 def should_sync_portal_on_startup() -> bool:
@@ -261,12 +264,9 @@ def _lookup_db_global_rights(user_id: str) -> tuple[bool, bool] | None:
     """Liest explizite globale Rechte (is_admin, can_publish) aus io_user_roles, falls vorhanden."""
     if not user_id or is_technical_session_user(user_id):
         return None
-    try:
-        from database.repository import get_db_user_global_rights
+    from database.repository import get_db_user_global_rights
 
-        return get_db_user_global_rights(user_id)
-    except Exception:
-        return None
+    return get_db_user_global_rights(user_id)
 
 
 def get_global_rights(username: str | None) -> dict[str, bool]:
@@ -274,6 +274,7 @@ def get_global_rights(username: str | None) -> dict[str, bool]:
     Ermittelt die globalen Rechte {'is_admin': bool, 'can_publish': bool} getrennt.
     Wer beide Funktionen benötigt, erhält beide Rechte ausdrücklich (Env oder DB).
     Technische Sitzungsnamen erhalten niemals Rechte.
+    Verhält sich bei Datenbankfehlern strikt Fail-Closed (Bootstrap-Admins aus PORTAL_ADMINS ausgenommen).
     """
     u = normalize_user_id(username)
     if is_technical_session_user(u):
@@ -281,17 +282,20 @@ def get_global_rights(username: str | None) -> dict[str, bool]:
 
     env_admin = u in PORTAL_ADMINS
     env_pub = u in PORTAL_PUBLISHERS
-    db_rights = _lookup_db_global_rights(u)
 
-    # Deaktivierte Konten in io_user_roles verlieren alle Rechte (ausser explizite Start-Admins in PORTAL_ADMINS)
-    if not env_admin:
-        try:
+    try:
+        # Deaktivierte Konten in io_user_roles verlieren alle Rechte (ausser explizite Start-Admins in PORTAL_ADMINS)
+        if not env_admin:
             from database.permissions import is_user_active
 
             if not is_user_active(u):
                 return {"is_admin": False, "can_publish": False}
-        except Exception:
-            pass
+        db_rights = _lookup_db_global_rights(u)
+    except Exception:
+        _logger.exception("Datenbankfehler bei globaler Rechteprüfung für '%s' (Fail-Closed)", u)
+        if env_admin:
+            return {"is_admin": True, "can_publish": env_pub}
+        return {"is_admin": False, "can_publish": False}
 
     if env_admin or env_pub or db_rights is not None:
         db_admin = bool(db_rights[0]) if db_rights is not None else False

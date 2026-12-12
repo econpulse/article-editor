@@ -98,14 +98,23 @@ def _make_ssl_context() -> ssl.SSLContext:
 
     verify = getattr(config, "CONNECT_VERIFY_SSL", True)
     if not verify:
+        logger.warning(
+            "CONNECT_VERIFY_SSL=false aktiv: TLS-Zertifikatsprüfung für Posit Connect ist deaktiviert."
+        )
         ctx = ssl.create_default_context()
         ctx.check_hostname = False
         ctx.verify_mode = ssl.CERT_NONE
         return ctx
 
-    ca_bundle = getattr(config, "CONNECT_CA_BUNDLE", "")
-    if ca_bundle and Path(ca_bundle).exists():
-        return ssl.create_default_context(cafile=ca_bundle)
+    ca_bundle = str(getattr(config, "CONNECT_CA_BUNDLE", "") or "").strip()
+    if ca_bundle:
+        ca_path = Path(ca_bundle)
+        if ca_path.exists():
+            return ssl.create_default_context(cafile=str(ca_path))
+        logger.warning(
+            "CONNECT_CA_BUNDLE='%s' existiert nicht; verwende System-Zertifikatsspeicher.",
+            ca_bundle,
+        )
 
     ctx = ssl.create_default_context()
     try:
@@ -115,7 +124,11 @@ def _make_ssl_context() -> ssl.SSLContext:
     return ctx
 
 
-def deploy_bundle_to_connect(bundle_path: Path) -> dict[str, Any]:
+def deploy_bundle_to_connect(
+    bundle_path: Path,
+    *,
+    on_task_started: Any = None,
+) -> dict[str, Any]:
     """
     Lädt das .tar.gz Bundle über die offizielle Posit Connect REST API hoch
     und aktiviert das neue Deployment atomar auf dem statischen Content-Item.
@@ -140,20 +153,25 @@ def deploy_bundle_to_connect(bundle_path: Path) -> dict[str, Any]:
 
     logger.info(f"Starte Upload des Bundles {bundle_path.name} zu Posit Connect (GUID: {CONNECT_PORTAL_GUID})...")
 
-    # 1. Bundle hochladen
+    # 1. Bundle streamend hochladen (ohne das gesamte Archiv in den RAM zu laden)
     upload_url = f"{base_api}/content/{CONNECT_PORTAL_GUID}/bundles"
-    bundle_bytes = bundle_path.read_bytes()
-    upload_req = urllib.request.Request(
-        upload_url,
-        data=bundle_bytes,
-        headers={**headers, "Content-Type": "application/x-gzip"},
-        method="POST",
-    )
+    bundle_size = bundle_path.stat().st_size
 
     try:
-        with urllib.request.urlopen(upload_req, context=ctx, timeout=60) as resp:
-            upload_resp = json.loads(resp.read().decode("utf-8"))
-            bundle_id = upload_resp.get("id") or upload_resp.get("bundle_id")
+        with open(bundle_path, "rb") as bundle_fh:
+            upload_req = urllib.request.Request(
+                upload_url,
+                data=bundle_fh,
+                headers={
+                    **headers,
+                    "Content-Type": "application/x-gzip",
+                    "Content-Length": str(bundle_size),
+                },
+                method="POST",
+            )
+            with urllib.request.urlopen(upload_req, context=ctx, timeout=60) as resp:
+                upload_resp = json.loads(resp.read().decode("utf-8"))
+                bundle_id = upload_resp.get("id") or upload_resp.get("bundle_id")
     except urllib.error.HTTPError as exc:
         err_msg = exc.read().decode("utf-8", errors="replace")
         logger.error(f"Connect Bundle Upload fehlgeschlagen: HTTP {exc.code} - {err_msg}")
@@ -212,31 +230,75 @@ def deploy_bundle_to_connect(bundle_path: Path) -> dict[str, Any]:
             "deployed": False,
             "error": f"Aktivierung fehlgeschlagen (HTTP {exc.code}): {err_msg}",
         }
+    except TimeoutError as exc:
+        logger.error(f"Timeout bei Connect Deploy (Status unbekannt): {exc}")
+        return {
+            "success": False,
+            "deployed": False,
+            "state": "unknown",
+            "bundle_id": bundle_id,
+            "task_id": None,
+            "error": f"Timeout bei Deploy-Trigger: {exc}",
+        }
+    except urllib.error.URLError as exc:
+        is_timeout = isinstance(getattr(exc, "reason", None), TimeoutError) or "timed out" in str(exc).lower()
+        logger.error(f"Verbindungsfehler bei Connect Deploy: {exc}")
+        return {
+            "success": False,
+            "deployed": False,
+            "state": "unknown" if is_timeout else "failed",
+            "bundle_id": bundle_id,
+            "task_id": None,
+            "error": str(exc),
+        }
     except Exception as exc:
         logger.error(f"Verbindungsfehler bei Connect Deploy: {exc}")
-        return {"success": False, "deployed": False, "error": str(exc)}
+        return {
+            "success": False,
+            "deployed": False,
+            "state": "failed",
+            "bundle_id": bundle_id,
+            "task_id": None,
+            "error": str(exc),
+        }
 
     # 3. Task-Status abfragen (nur explizites finished=True & code=0 gilt als Erfolg!)
-    if task_id:
-        task_res = poll_connect_task(task_id, max_polls=20, interval_sec=1.5)
-        if task_res["state"] == "failed":
-            return {
-                "success": False,
-                "deployed": False,
-                "state": "failed",
-                "bundle_id": bundle_id,
-                "task_id": task_id,
-                "error": task_res.get("error") or "Connect Deployment-Task fehlgeschlagen.",
-            }
-        if task_res["state"] != "succeeded":
-            return {
-                "success": False,
-                "deployed": False,
-                "state": "unknown",
-                "bundle_id": bundle_id,
-                "task_id": task_id,
-                "error": task_res.get("error") or "Connect Deployment-Task noch nicht abgeschlossen.",
-            }
+    if not task_id:
+        logger.error("Connect Deploy lieferte keine task_id (Bundle ID: %s).", bundle_id)
+        return {
+            "success": False,
+            "deployed": False,
+            "state": "failed",
+            "bundle_id": bundle_id,
+            "task_id": None,
+            "error": "Connect Deploy lieferte keine task_id zurück.",
+        }
+
+    if callable(on_task_started):
+        try:
+            on_task_started(str(bundle_id), str(task_id))
+        except Exception:
+            logger.exception("on_task_started Callback fehlgeschlagen")
+
+    task_res = poll_connect_task(task_id, max_polls=20, interval_sec=1.5)
+    if task_res["state"] == "failed":
+        return {
+            "success": False,
+            "deployed": False,
+            "state": "failed",
+            "bundle_id": bundle_id,
+            "task_id": task_id,
+            "error": task_res.get("error") or "Connect Deployment-Task fehlgeschlagen.",
+        }
+    if task_res["state"] != "succeeded":
+        return {
+            "success": False,
+            "deployed": False,
+            "state": "unknown",
+            "bundle_id": bundle_id,
+            "task_id": task_id,
+            "error": task_res.get("error") or "Connect Deployment-Task noch nicht abgeschlossen.",
+        }
 
     target_url = get_portal_target_url()
     logger.info(f"Deployment auf Posit Connect erfolgreich abgeschlossen! Ziel-URL: {target_url}")
@@ -298,6 +360,26 @@ def poll_connect_task(
                         "code": code,
                         "error": f"Connect Task fehlgeschlagen (Code {code}): {err_tail}".strip(),
                     }
+        except urllib.error.HTTPError as exc:
+            err_body = exc.read().decode("utf-8", errors="replace")
+            if exc.code in (401, 403, 404, 410):
+                hint = " (Auth-Fehler)" if exc.code in (401, 403) else " (Task nicht gefunden/abgelaufen)"
+                return {
+                    "state": "failed",
+                    "finished": True,
+                    "code": exc.code,
+                    "error": f"Connect Task-Abfrage fehlgeschlagen{hint}: HTTP {exc.code} - {err_body}".strip(),
+                }
+            consecutive_errors += 1
+            last_err = f"HTTP {exc.code}: {err_body}"
+            logger.warning(
+                "Statusabfrage für Connect Task %s fehlgeschlagen (Versuch %d): %s",
+                task_id,
+                consecutive_errors,
+                last_err,
+            )
+            if consecutive_errors >= 3:
+                return {"state": "unknown", "finished": False, "code": None, "error": last_err}
         except Exception as exc:
             consecutive_errors += 1
             last_err = str(exc)

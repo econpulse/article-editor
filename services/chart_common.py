@@ -602,7 +602,7 @@ def parse_number(val: Any) -> float | None:
     - Unterstützt Buchhaltungs-Minus in Klammern (120.5) -> -120.5
     - Erkennt Komma vs. Punkt als Dezimaltrenner
     """
-    if val is None:
+    if val is None or isinstance(val, bool):
         return None
     if isinstance(val, (int, float)):
         if math.isnan(val) or math.isinf(val):
@@ -610,7 +610,7 @@ def parse_number(val: Any) -> float | None:
         return float(val)
 
     s = str(val).strip()
-    if not s or s in ("-", "–", "—", "n/a", "N/A", "null", "None"):
+    if not s or s.lower() in ("-", "–", "—", "n/a", "na", "null", "none", "nan", "inf", "-inf", "+inf", "#n/a", "#div/0!", "#value!"):
         return None
 
     s = s.replace("%", "").strip()
@@ -647,6 +647,10 @@ def parse_flexible_date(val: Any) -> date | None:
     s = str(val).strip()
     if not s:
         return None
+
+    # ISO-Zeitstempel (YYYY-MM-DD HH:MM... oder YYYY-MM-DDTHH:MM...) auf Datumsteil reduzieren
+    if len(s) > 10 and s[10] in ("T", " ") and re.match(r"^\d{4}-\d{1,2}-\d{1,2}[T ]", s):
+        s = s.split("T", 1)[0].split(" ", 1)[0]
 
     if re.match(r"^\d{4}-\d{1,2}-\d{1,2}$", s):
         parts = [int(p) for p in s.split("-")]
@@ -733,6 +737,8 @@ def _nice_step(span: float, target_ticks: int = 5) -> float:
 
 
 def _compute_nice_ticks(min_val: float, max_val: float, target_ticks: int = 5) -> list[float]:
+    if not (math.isfinite(min_val) and math.isfinite(max_val)):
+        return [0.0, 1.0]
     if min_val > max_val:
         min_val, max_val = max_val, min_val
     if math.isclose(min_val, max_val, abs_tol=1e-9):
@@ -742,6 +748,8 @@ def _compute_nice_ticks(min_val: float, max_val: float, target_ticks: int = 5) -
 
     span = max_val - min_val
     step = _nice_step(span, target_ticks=target_ticks)
+    if step <= 0 or not math.isfinite(step):
+        return [min_val, max_val]
     nice_min = math.floor(min_val / step) * step
     nice_max = math.ceil(max_val / step) * step
 
@@ -1141,7 +1149,13 @@ def render_timeseries_svg(
     Gemeinsame Timeseries-SVG-Engine für `db_chart` und `custom_chart` im LUKB Corporate Design.
     Erwartet normalisierte Serien-Dictionaries mit `label`, `color`, `chart_types_set`, `points` und `points_map`.
     """
-    all_dates: list[date] = sorted({d for s in resolved_series for d, _ in s["points"]})
+    all_dates: list[date] = sorted({d for s in resolved_series for d, _ in s.get("points", [])})
+    if not all_dates:
+        return _render_empty_state_svg(
+            "Keine gültigen Zeitreihen-Daten",
+            "Im ausgewählten Zeitraum liegen keine gültigen Datenpunkte vor.",
+            embed_fonts=embed_fonts,
+        )
     min_date = all_dates[0]
     max_date = all_dates[-1]
     min_ord = float(min_date.toordinal())

@@ -24,7 +24,7 @@ from datetime import date
 from typing import Any, Iterator
 
 from database.repository import query_latest_timeseries_values, query_timeseries_data
-from services.timeseries_metrics import compute_metric, normalize_metric_id
+from services.timeseries_metrics import compute_metric, normalize_metric_id, required_history_start_date
 
 _FORCE_PUBLICATION_CUTOFF_VAR: contextvars.ContextVar[bool] = contextvars.ContextVar(
     "lukb_force_table_publication_cutoff", default=False
@@ -207,9 +207,10 @@ def fetch_latest_values_with_snapshot(
 def fetch_timeseries_with_snapshot(
     tickers: list[str],
     max_date: str | date | None = None,
+    start_date: str | date | None = None,
 ) -> dict[str, dict[str, Any]]:
     """
-    Lädt Zeitreihen (bis `max_date`) für abgeleitete Kennzahlen und nutzt im
+    Lädt Zeitreihen (`start_date` bis `max_date`) für abgeleitete Kennzahlen und nutzt im
     Publikationspaket-Kontext einen gemeinsamen Snapshot.
     """
     if not tickers:
@@ -217,19 +218,30 @@ def fetch_timeseries_with_snapshot(
 
     snap = _SERIES_SNAPSHOT_VAR.get()
     if snap is None:
-        return query_timeseries_data(tickers, start_date=None, end_date=max_date)
+        return query_timeseries_data(tickers, start_date=start_date, end_date=max_date)
 
+    req_start_iso = start_date.isoformat() if isinstance(start_date, date) else (str(start_date) if start_date else "")
     missing: list[str] = []
     for t in tickers:
         u = str(t).strip().upper()
-        if u and u not in snap:
+        if not u:
+            continue
+        existing = snap.get(u)
+        if existing is None:
+            missing.append(t)
+        elif existing and req_start_iso == "" and existing.get("_start_date"):
+            # Wenn zuvor nur ein Teilzeitraum geladen wurde, jetzt aber Vollhistorie nötig ist -> nachladen
+            missing.append(t)
+        elif existing and req_start_iso and existing.get("_start_date") and req_start_iso < str(existing["_start_date"]):
             missing.append(t)
 
     if missing:
-        fetched = query_timeseries_data(missing, start_date=None, end_date=max_date)
+        fetched = query_timeseries_data(missing, start_date=start_date, end_date=max_date)
         for t in missing:
             u = str(t).strip().upper()
             entry = fetched.get(t) or fetched.get(u)
+            if entry is not None:
+                entry = {**entry, "_start_date": req_start_iso}
             snap[u] = entry if entry is not None else {}
 
     out: dict[str, dict[str, Any]] = {}
@@ -250,9 +262,11 @@ def _preload_data_for_bindings(
     """
     Lädt in minimalen Batch-Queries:
     - Zeitreihen für Ticker mit abgeleiteten Kennzahlen (`metric != 'latest'`)
+      nur ab dem minimal benötigten `required_history_start_date`
     - Nur den letzten Wert für Ticker, die ausschliesslich als `'latest'` genutzt werden
     """
     ticker_needs_series: dict[str, str] = {}
+    ticker_metrics: dict[str, set[str]] = {}
     ticker_latest_only: dict[str, str] = {}
 
     for b in binding_dicts:
@@ -265,15 +279,30 @@ def _preload_data_for_bindings(
         metric = normalize_metric_id(b.get("metric"))
         if metric != "latest":
             ticker_needs_series[u] = t
+            ticker_metrics.setdefault(u, set()).add(metric)
             ticker_latest_only.pop(u, None)
         elif u not in ticker_needs_series:
             ticker_latest_only[u] = t
 
-    series_data = (
-        fetch_timeseries_with_snapshot(list(ticker_needs_series.values()), max_date=max_date)
-        if ticker_needs_series
-        else {}
-    )
+    ref_date: date | None = None
+    if isinstance(max_date, date):
+        ref_date = max_date
+    elif isinstance(max_date, str) and max_date.strip():
+        try:
+            ref_date = date.fromisoformat(max_date.strip()[:10])
+        except ValueError:
+            ref_date = None
+
+    series_data: dict[str, dict[str, Any]] = {}
+    if ticker_needs_series:
+        all_metrics = set().union(*ticker_metrics.values())
+        hist_start = required_history_start_date(all_metrics, reference_date=ref_date)
+        series_data = fetch_timeseries_with_snapshot(
+            list(ticker_needs_series.values()),
+            max_date=max_date,
+            start_date=hist_start,
+        )
+
     latest_data = (
         fetch_latest_values_with_snapshot(list(ticker_latest_only.values()), max_date=max_date)
         if ticker_latest_only

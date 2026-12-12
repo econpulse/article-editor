@@ -40,6 +40,7 @@ from services.chart_common import (
     get_chart_font_sizes,
     layout_legend_items,
     normalize_y_axis_config,
+    open_svg_document,
     parse_flexible_date,
     parse_number,
     render_timeseries_svg,
@@ -490,14 +491,7 @@ def _render_doughnut_pie_svg(
         svg_h = max(svg_h, int(round(legend_start_y + bottom_legend_layout.total_height + row_height + 15.0)))
 
     # SVG assembeln (Kein Text im Loch des Pie/Doughnut)
-    svg_parts: list[str] = [
-        f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {svg_w} {svg_h}" width="{svg_w}" height="{svg_h}" font-family="{FONT_BODY}">',
-    ]
-    if embed_fonts:
-        defs = _build_embedded_font_face_defs()
-        if defs:
-            svg_parts.append(defs)
-    svg_parts.append(f'  <rect width="{svg_w}" height="{svg_h}" fill="#FFFFFF"/>')
+    svg_parts = open_svg_document(svg_w, svg_h, embed_fonts=embed_fonts)
     svg_parts.extend(paths)
     svg_parts.extend(legend_elements)
     svg_parts.append("</svg>")
@@ -742,6 +736,7 @@ def _render_vertical_category_bar_svg(
     first_label_y = plot_bottom + 23.0
     axis_labels_bottom_y = first_label_y + (max_label_lines - 1) * label_line_h + 5.0
 
+    use_cat_colors = color_by_cat and len(active_series) == 1
     bar_elements: list[str] = []
     x_axis_labels: list[str] = []
 
@@ -766,7 +761,7 @@ def _render_vertical_category_bar_svg(
                 v = cat["values"][s_idx]
                 if abs(v) < 1e-9:
                     continue
-                color = active_palette[c_idx % len(active_palette)] if color_by_cat else s["color"]
+                color = active_palette[c_idx % len(active_palette)] if use_cat_colors else s["color"]
                 v_y = y_px(v)
                 b_h = abs(zero_y - v_y)
                 if v >= 0:
@@ -785,7 +780,7 @@ def _render_vertical_category_bar_svg(
             single_bar_w = usable_cat_w / max(1, n_series)
             for s_idx, s in enumerate(active_series):
                 v = cat["values"][s_idx]
-                color = active_palette[c_idx % len(active_palette)] if color_by_cat else s["color"]
+                color = active_palette[c_idx % len(active_palette)] if use_cat_colors else s["color"]
                 bx = cx_left + s_idx * single_bar_w
                 b_h = abs(zero_y - y_px(v))
                 by = y_px(v) if v >= 0 else zero_y
@@ -809,14 +804,7 @@ def _render_vertical_category_bar_svg(
     )
 
     # SVG assembeln
-    svg_parts: list[str] = [
-        f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {svg_w} {svg_h}" width="{svg_w}" height="{svg_h}" font-family="{FONT_BODY}">',
-    ]
-    if embed_fonts:
-        defs = _build_embedded_font_face_defs()
-        if defs:
-            svg_parts.append(defs)
-    svg_parts.append(f'  <rect width="{svg_w}" height="{svg_h}" fill="#FFFFFF"/>')
+    svg_parts = open_svg_document(svg_w, svg_h, embed_fonts=embed_fonts)
 
     # Gitterlinien & Y-Achsen-Ticks
     for tick, lbl in zip(y_ticks, y_tick_labels):
@@ -849,6 +837,7 @@ def _render_horizontal_bar_svg(
     """Rendert ein horizontales Balkendiagramm (Balken von links nach rechts) mit Legende."""
     layout_mode = str(block_data.get("layout") or "column").strip()
     is_column = layout_mode != "full"
+    bar_mode = str(block_data.get("bar_mode") or "grouped").strip()
     color_by_cat = bool(block_data.get("color_by_category", False))
     active_palette = resolve_chart_palette(block_data)
 
@@ -859,9 +848,17 @@ def _render_horizontal_bar_svg(
         return empty_svg
 
     x_candidates: list[float] = [0.0]
-    for cat in categories:
-        for v in cat["values"]:
-            x_candidates.append(v)
+    if bar_mode == "stacked":
+        for cat in categories:
+            pos_sum = sum(v for v in cat["values"] if v >= 0)
+            neg_sum = sum(v for v in cat["values"] if v < 0)
+            x_candidates.append(pos_sum)
+            if neg_sum < 0:
+                x_candidates.append(neg_sum)
+    else:
+        for cat in categories:
+            for v in cat["values"]:
+                x_candidates.append(v)
 
     raw_min_x = min(x_candidates)
     raw_max_x = max(x_candidates)
@@ -913,18 +910,41 @@ def _render_horizontal_bar_svg(
         )
 
         n_series = len(active_series)
-        single_bar_h = max(5.0, (row_band_h * 0.72) / max(1, n_series))
+        use_cat_colors = color_by_cat and n_series == 1
 
-        for s_idx, s in enumerate(active_series):
-            v = cat["values"][s_idx]
-            color = active_palette[c_idx % len(active_palette)] if color_by_cat else s["color"]
-            bx = min(zero_x, x_px(v))
-            bw = abs(x_px(v) - zero_x)
-            by = band_top + (row_band_h - n_series * single_bar_h) / 2.0 + s_idx * single_bar_h
-            bar_elements.append(
-                f'    <rect x="{bx:.1f}" y="{by:.1f}" width="{max(1.0, bw):.1f}" height="{max(2.0, single_bar_h - 2.0):.1f}" '
-                f'fill="{color}" rx="2"/>'
-            )
+        if bar_mode == "stacked":
+            stacked_bar_h = max(6.0, min(row_band_h * 0.68, 28.0 if is_column else 22.0))
+            by = band_top + (row_band_h - stacked_bar_h) / 2.0
+            pos_base_x = zero_x
+            neg_base_x = zero_x
+            for s_idx, s in enumerate(active_series):
+                v = cat["values"][s_idx]
+                if abs(v) < 1e-9:
+                    continue
+                color = active_palette[c_idx % len(active_palette)] if use_cat_colors else s["color"]
+                bw = abs(x_px(v) - zero_x)
+                if v >= 0:
+                    bx = pos_base_x
+                    pos_base_x = bx + bw
+                else:
+                    bx = neg_base_x - bw
+                    neg_base_x = bx
+                bar_elements.append(
+                    f'    <rect x="{bx:.1f}" y="{by:.1f}" width="{max(1.0, bw):.1f}" height="{stacked_bar_h:.1f}" '
+                    f'fill="{color}" rx="1"/>'
+                )
+        else:
+            single_bar_h = max(5.0, (row_band_h * 0.72) / max(1, n_series))
+            for s_idx, s in enumerate(active_series):
+                v = cat["values"][s_idx]
+                color = active_palette[c_idx % len(active_palette)] if use_cat_colors else s["color"]
+                bx = min(zero_x, x_px(v))
+                bw = abs(x_px(v) - zero_x)
+                by = band_top + (row_band_h - n_series * single_bar_h) / 2.0 + s_idx * single_bar_h
+                bar_elements.append(
+                    f'    <rect x="{bx:.1f}" y="{by:.1f}" width="{max(1.0, bw):.1f}" height="{max(2.0, single_bar_h - 2.0):.1f}" '
+                    f'fill="{color}" rx="2"/>'
+                )
 
     # Legende (exakt vertikal zentriert zwischen Achsenbeschriftung und Quellenangabe)
     legend_elements, svg_h = _build_category_chart_legend(
@@ -940,14 +960,7 @@ def _render_horizontal_bar_svg(
         fallback_svg_h=int(round(plot_bottom + (42.0 if is_column else 32.0))),
     )
 
-    svg_parts: list[str] = [
-        f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {svg_w} {svg_h}" width="{svg_w}" height="{svg_h}" font-family="{FONT_BODY}">',
-    ]
-    if embed_fonts:
-        defs = _build_embedded_font_face_defs()
-        if defs:
-            svg_parts.append(defs)
-    svg_parts.append(f'  <rect width="{svg_w}" height="{svg_h}" fill="#FFFFFF"/>')
+    svg_parts = open_svg_document(svg_w, svg_h, embed_fonts=embed_fonts)
 
     # Vertikale Gitterlinien & X-Ticks
     x_tick_labels = format_axis_ticks(x_ticks, x_step)

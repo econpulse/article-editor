@@ -41,15 +41,18 @@
     const isRo = state.editMode === "readonly";
     pane.classList.toggle("editor-readonly-mode", isRo);
 
-    const toolbar = pane.querySelector(".blocks-toolbar-sticky");
-    if (toolbar) {
-      toolbar.querySelectorAll("button").forEach(function (btn) {
-        if (btn.closest("#lukb-edit-mode-bar") || btn.closest("#lukb-suggestions-banner")) {
-          return;
-        }
-        btn.disabled = isRo;
-      });
-    }
+    pane.querySelectorAll("button").forEach(function (btn) {
+      if (
+        btn.closest("#lukb-edit-mode-bar") ||
+        btn.closest("#lukb-suggestions-banner") ||
+        btn.closest(".lukb-sug-diff-box") ||
+        btn.classList.contains("btn-expand-lazy-editor") ||
+        btn.classList.contains("btn-collapse-lazy-editor")
+      ) {
+        return;
+      }
+      btn.disabled = isRo;
+    });
     pane.querySelectorAll("input, select, textarea").forEach(function (el) {
       if (el.closest("#lukb-edit-mode-bar") || el.closest("#lukb-suggestions-banner") || el.closest(".lukb-sug-diff-box")) {
         return;
@@ -76,6 +79,11 @@
     if (newMode === "suggest" && !caps.can_suggest) return;
     if (state.editMode === newMode) return;
 
+    if (state.autosaveTimer) {
+      clearTimeout(state.autosaveTimer);
+      state.autosaveTimer = null;
+    }
+
     if (newMode === "suggest") {
       state.suggestBaseArticle = deepClone(state.baseArticle || state.article);
       state.editMode = "suggest";
@@ -86,6 +94,7 @@
       }
       state.editMode = "direct";
       state.isDirty = false;
+      state.lastSavedSeq = state.editSeq;
       if (typeof E.renderMetadataForm === "function") E.renderMetadataForm();
       if (typeof E.renderBlocksCanvas === "function") E.renderBlocksCanvas();
       setAutosaveIndicator("saved", "Direktbearbeitung aktiv");
@@ -458,7 +467,7 @@
         if (item.action === "added") {
           if (existingCard && activeSug.is_own && state.editMode === "suggest") {
             existingCard.classList.add("lukb-suggestion-highlighted", "lukb-sug-added");
-            const body = existingCard.querySelector(".cms-block-body") || existingCard;
+            const body = existingCard.querySelector(".block-body") || existingCard;
             body.insertBefore(buildDiffBoxElement(activeSug, item, false), body.firstChild);
             return;
           }
@@ -480,7 +489,7 @@
 
         if (existingCard) {
           existingCard.classList.add("lukb-suggestion-highlighted", item.action === "deleted" ? "lukb-sug-deleted" : "lukb-sug-modified");
-          const body = existingCard.querySelector(".cms-block-body") || existingCard;
+          const body = existingCard.querySelector(".block-body") || existingCard;
           body.insertBefore(buildDiffBoxElement(activeSug, item, canDecide), body.firstChild);
         } else if (item.action === "deleted" && activeSug.is_own && state.editMode === "suggest") {
           const delGhost = document.createElement("div");
@@ -556,9 +565,11 @@
     });
   }
 
-  E.renderEditModeBar = renderEditModeBar;
-  E.renderSuggestionsBanner = renderSuggestionsBanner;
-  E.applySuggestionDecorations = applySuggestionDecorations;
-  E.applyReadOnlyState = applyReadOnlyState;
-  E.registerSuggestionMessageHandlers = registerSuggestionMessageHandlers;
+  Object.assign(E, {
+    renderEditModeBar: renderEditModeBar,
+    renderSuggestionsBanner: renderSuggestionsBanner,
+    applySuggestionDecorations: applySuggestionDecorations,
+    applyReadOnlyState: applyReadOnlyState,
+    registerSuggestionMessageHandlers: registerSuggestionMessageHandlers,
+  });
 })();

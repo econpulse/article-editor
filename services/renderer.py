@@ -13,7 +13,6 @@ import base64
 import datetime
 import hashlib
 import html
-import io
 import json
 import logging
 import mimetypes
@@ -22,18 +21,12 @@ import re
 import tempfile
 import threading
 import uuid
-from collections import OrderedDict
 from html.parser import HTMLParser
 from pathlib import Path
 from typing import Any
-import docx
 import jinja2
 import typst
-from docx.enum.table import WD_ALIGN_VERTICAL, WD_TABLE_ALIGNMENT
-from docx.enum.text import WD_ALIGN_PARAGRAPH
-from docx.oxml import parse_xml
-from docx.oxml.ns import nsdecls
-from docx.shared import Inches, Pt, RGBColor
+from markupsafe import escape as _markup_escape
 
 from config import FONTS_DIR, TEMPLATES_DIR, TYPST_CACHE_DIR, WWW_DIR
 from database.repository import get_assets_by_ids
@@ -43,11 +36,11 @@ from services.custom_chart_generator import generate_custom_chart_svg
 from services.html_to_typst import (
     bind_number_units,
     bind_number_units_html,
-    escape_typst_text,
     html_to_typst,
     sanitize_richtext_html,
     table_cell_html_to_typst,
 )
+from services.svg_sanitize import is_safe_url
 from services.kpi_icons import get_kpi_tone_palette, render_kpi_icon_svg
 from services.table_data import (
     publication_table_context,
@@ -61,12 +54,14 @@ TYPST_CACHE_DIR.mkdir(parents=True, exist_ok=True)
 
 _COMPILER_CACHE: dict[str, typst.Compiler] = {}
 _COMPILER_LOCK = threading.RLock()
-_LOGO_PNG_CACHE: bytes | None = None
+_TEMPLATE_LOCKS: dict[str, threading.RLock] = {}
+_TEMPLATE_LOCKS_GUARD = threading.Lock()
+_CACHE_MATERIALIZE_COUNT = 0
+_CACHE_PRUNE_LOCK = threading.Lock()
+_MAX_CACHE_FILES = 500
+_MAX_CACHE_BYTES = 250 * 1024 * 1024
 _LOGO_DATA_URI_CACHE: str | None = None
 _LOGO_CACHE_LOCK = threading.Lock()
-_SVG_PNG_CACHE: OrderedDict[str, bytes] = OrderedDict()
-_SVG_PNG_CACHE_LOCK = threading.Lock()
-_SVG_PNG_CACHE_MAX_SIZE = 128
 
 _jinja_env = jinja2.Environment(
     loader=jinja2.FileSystemLoader(str(TEMPLATES_DIR)),
@@ -314,45 +309,63 @@ def _reorder_blocks_for_anchors(blocks: list[dict[str, Any]]) -> list[dict[str, 
     Falls ein Randelement (figure, db_chart, table mit layout='column') an einen
     bestimmten Block (anchor_to) verankert ist und sich vor oder nach diesem Block
     im Daten-Array befindet, wird es unmittelbar hinter dem Anker-Block einsortiert.
-    Dadurch fliessen Textabsatz und Randelement in allen Rendering-Kanälen (Typst, Web, DOCX)
-    garantiert synchron.
+    Zyklische oder verwaiste Verankerungen gehen niemals verloren.
     """
     if not blocks:
         return []
 
+    margin_types = ("figure", "map", "db_chart", "custom_chart", "table", "media_text")
     has_anchors = any(
         isinstance(b, dict)
         and b.get("anchor_to")
-        and b.get("type") in ("figure", "map", "db_chart", "custom_chart", "table", "media_text")
+        and b.get("type") in margin_types
         and b.get("layout", "column") == "column"
         for b in blocks
     )
     if not has_anchors:
         return blocks
 
+    known_ids = {b.get("id") for b in blocks if isinstance(b, dict) and b.get("id")}
     anchored_map: dict[str, list[dict[str, Any]]] = {}
     remaining_blocks: list[dict[str, Any]] = []
-    known_ids = {b.get("id") for b in blocks if isinstance(b, dict) and b.get("id")}
+    anchored_objs: list[dict[str, Any]] = []
 
     for blk in blocks:
         if not isinstance(blk, dict):
             remaining_blocks.append(blk)
             continue
         aid = blk.get("anchor_to")
-        is_margin = (
-            blk.get("type") in ("figure", "map", "db_chart", "custom_chart", "table", "media_text")
-            and blk.get("layout", "column") == "column"
-        )
+        is_margin = blk.get("type") in margin_types and blk.get("layout", "column") == "column"
         if is_margin and aid and aid in known_ids and aid != blk.get("id"):
-            anchored_map.setdefault(aid, []).append(blk)
+            anchored_map.setdefault(str(aid), []).append(blk)
+            anchored_objs.append(blk)
         else:
             remaining_blocks.append(blk)
 
     reordered: list[dict[str, Any]] = []
+    placed_obj_ids: set[int] = set()
+
+    def _emit_with_dependents(node: Any, active_chain: set[str]) -> None:
+        if isinstance(node, dict):
+            if id(node) in placed_obj_ids:
+                return
+            placed_obj_ids.add(id(node))
+            reordered.append(node)
+            nid = str(node.get("id") or "")
+            if nid and nid not in active_chain:
+                next_chain = active_chain | {nid}
+                for dep in anchored_map.get(nid, []):
+                    _emit_with_dependents(dep, next_chain)
+        else:
+            reordered.append(node)
+
     for blk in remaining_blocks:
-        reordered.append(blk)
-        if isinstance(blk, dict) and blk.get("id") in anchored_map:
-            reordered.extend(anchored_map[blk.get("id")])
+        _emit_with_dependents(blk, set())
+
+    # Zyklisch verankerte Blöcke (ohne nicht-verankerten Wurzelblock) am Ende bewahren
+    for blk in anchored_objs:
+        if id(blk) not in placed_obj_ids:
+            _emit_with_dependents(blk, set())
 
     return reordered
 
@@ -438,7 +451,7 @@ def _prepare_common_article_payload(doc: ArticleDocument) -> dict[str, Any]:
     for meta_key in ("title", "subtitle", "lead", "category", "disclaimer"):
         if payload["metadata"].get(meta_key):
             payload["metadata"][meta_key] = bind_number_units(str(payload["metadata"][meta_key]))
-    payload["metadata"]["lead_typst"] = escape_typst_text(doc.metadata.lead or "")
+    payload["metadata"]["lead_typst"] = bind_number_units(str(doc.metadata.lead or ""))
 
     raw_blocks = _reorder_blocks_for_anchors(payload.get("blocks", []))
     raw_blocks = resolve_blocks_table_bindings(
@@ -525,6 +538,61 @@ def _sanitize_asset_filename(asset_id: str, ext: str) -> str:
     return f"{clean_id}{clean_ext}"
 
 
+def _get_template_lock(tpl_key: str) -> threading.RLock:
+    with _TEMPLATE_LOCKS_GUARD:
+        lk = _TEMPLATE_LOCKS.get(tpl_key)
+        if lk is None:
+            lk = threading.RLock()
+            _TEMPLATE_LOCKS[tpl_key] = lk
+        return lk
+
+
+def _prune_typst_cache_if_needed(work_dir: Path, force: bool = False) -> None:
+    """Begrenzt das Disk-Wachstum dynamischer Chart-/Asset-Dateien in `TYPST_CACHE_DIR` per LRU."""
+    global _CACHE_MATERIALIZE_COUNT
+    with _CACHE_PRUNE_LOCK:
+        _CACHE_MATERIALIZE_COUNT += 1
+        if not force and (_CACHE_MATERIALIZE_COUNT % 50) != 0:
+            return
+        try:
+            dynamic_files: list[tuple[float, int, Path]] = []
+            total_bytes = 0
+            for p in work_dir.iterdir():
+                if not p.is_file():
+                    continue
+                name = p.name
+                if name == "LUKB-Logo.svg" or name.startswith("."):
+                    continue
+                if not (
+                    name.startswith("chart_")
+                    or name.startswith("customchart_")
+                    or name.startswith("kpi_icon_")
+                    or name.startswith("asset_")
+                ):
+                    continue
+                st = p.stat()
+                total_bytes += st.st_size
+                dynamic_files.append((st.st_mtime, st.st_size, p))
+            if len(dynamic_files) <= _MAX_CACHE_FILES and total_bytes <= _MAX_CACHE_BYTES:
+                return
+            dynamic_files.sort(key=lambda item: item[0])  # älteste zuerst
+            target_files = int(_MAX_CACHE_FILES * 0.6)
+            target_bytes = int(_MAX_CACHE_BYTES * 0.6)
+            cur_count = len(dynamic_files)
+            cur_bytes = total_bytes
+            for _mtime, sz, path in dynamic_files:
+                if cur_count <= target_files and cur_bytes <= target_bytes:
+                    break
+                try:
+                    path.unlink(missing_ok=True)
+                    cur_count -= 1
+                    cur_bytes -= sz
+                except Exception:
+                    pass
+        except Exception:
+            pass
+
+
 def _materialize_svg_asset(work_dir: Path, svg_markup: str, prefix: str = "chart_") -> str:
     """Schreibt SVG-Markup unter deterministischem Content-Hash atomar in `work_dir` (thread-safe)."""
     svg_bytes = svg_markup.encode("utf-8")
@@ -533,6 +601,7 @@ def _materialize_svg_asset(work_dir: Path, svg_markup: str, prefix: str = "chart
     file_path = work_dir / filename
     if not file_path.exists():
         _atomic_write_bytes(file_path, svg_bytes)
+        _prune_typst_cache_if_needed(work_dir)
     return filename
 
 
@@ -567,7 +636,7 @@ def _materialize_figure_asset(
     asset_id: str,
     asset_cache: dict[str, dict[str, Any]],
 ) -> str:
-    """Materialisiert ein Datenbank-Asset in `work_dir` und gibt den relativen Dateinamen zurück."""
+    """Materialisiert ein Datenbank-Asset content-gehasht in `work_dir` und gibt den relativen Dateinamen zurück."""
     if not asset_id:
         return ""
     asset_record = asset_cache.get(asset_id)
@@ -577,11 +646,13 @@ def _materialize_figure_asset(
         asset_record.get("mime_type", ""),
         asset_record.get("filename", ""),
     )
-    asset_filename = _sanitize_asset_filename(asset_id, ext)
-    asset_file_path = work_dir / asset_filename
     asset_bytes = asset_record["data"]
-    if not asset_file_path.exists() or asset_file_path.read_bytes() != asset_bytes:
+    digest = hashlib.sha256(asset_bytes).hexdigest()[:12]
+    asset_filename = _sanitize_asset_filename(f"{asset_id}_{digest}", ext)
+    asset_file_path = work_dir / asset_filename
+    if not asset_file_path.exists():
         _atomic_write_bytes(asset_file_path, asset_bytes)
+        _prune_typst_cache_if_needed(work_dir)
     return asset_filename
 
 
@@ -615,6 +686,7 @@ def _prepare_typst_payload(
     doc: ArticleDocument,
     work_dir: Path,
     interactive_links: bool = False,
+    preloaded_assets: dict[str, dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """
     Bereitet das Artikel-Dictionary für Typst auf:
@@ -626,7 +698,7 @@ def _prepare_typst_payload(
     payload = _prepare_common_article_payload(doc)
     payload["interactive_links"] = bool(interactive_links)
     raw_blocks = payload.get("blocks", [])
-    asset_cache = _fetch_doc_asset_records(raw_blocks, article_id=doc.id)
+    asset_cache = preloaded_assets if preloaded_assets is not None else _fetch_doc_asset_records(raw_blocks, article_id=doc.id)
 
     # Gliederungshierarchie für Acrobat / PDF-Bookmarks (H1, H2, H3) berechnen:
     # Falls keine H1 im Dokument existiert, wird H2 zur höchsten Ebene (Level 1 in der PDF-Outline).
@@ -665,7 +737,7 @@ def _prepare_typst_payload(
             bcopy["rows_typst"] = _prepare_table_typst_rows(bcopy)
 
         elif btype == "media_text":
-            bcopy["title_typst"] = escape_typst_text(blk.get("title", ""))
+            bcopy["title_typst"] = str(blk.get("title", "") or "")
             bcopy["typst_markup"] = html_to_typst(blk.get("html", ""))
             aside_raw = blk.get("aside_html", "")
             bcopy["aside_typst_markup"] = (
@@ -691,16 +763,16 @@ def _prepare_typst_payload(
             bcopy["media"] = media_copy
 
         elif btype == "quote":
-            bcopy["quote_typst"] = escape_typst_text(blk.get("quote", ""))
-            bcopy["author_typst"] = escape_typst_text(blk.get("author", ""))
-            bcopy["source_typst"] = escape_typst_text(blk.get("source", ""))
+            bcopy["quote_typst"] = str(blk.get("quote", "") or "")
+            bcopy["author_typst"] = str(blk.get("author", "") or "")
+            bcopy["source_typst"] = str(blk.get("source", "") or "")
 
         elif btype == "footnotes":
-            bcopy["title_typst"] = escape_typst_text(blk.get("title", ""))
+            bcopy["title_typst"] = str(blk.get("title", "") or "")
             bcopy["items_typst"] = [
                 {
-                    "num": escape_typst_text(it.get("num", "")),
-                    "text": escape_typst_text(it.get("text", "")),
+                    "num": str(it.get("num", "") or ""),
+                    "text": str(it.get("text", "") or ""),
                 }
                 for it in (blk.get("items") or [])
                 if isinstance(it, dict)
@@ -708,31 +780,32 @@ def _prepare_typst_payload(
 
         elif btype == "glossary":
             all_items = bcopy.get("all_items") or []
-            bcopy["title_typst"] = escape_typst_text(blk.get("title", "Glossar & Begriffserklärungen"))
+            bcopy["title_typst"] = str(blk.get("title", "Glossar & Begriffserklärungen") or "Glossar & Begriffserklärungen")
             bcopy["items_typst"] = [
                 {
-                    "term": escape_typst_text(it.get("term", "")),
-                    "definition": escape_typst_text(it.get("definition", "")),
+                    "term": str(it.get("term", "") or ""),
+                    "definition": str(it.get("definition", "") or ""),
                 }
                 for it in all_items
                 if isinstance(it, dict)
             ]
 
         elif btype == "publications":
-            bcopy["title_typst"] = escape_typst_text(blk.get("title", "Weitere Publikationen"))
+            bcopy["title_typst"] = str(blk.get("title", "Weitere Publikationen") or "Weitere Publikationen")
             items_typst = []
             for it in (blk.get("items") or []):
                 if not isinstance(it, dict):
                     continue
                 fmt_d = it.get("formatted_date") or it.get("date", "")
                 clean_t = it.get("clean_title") or str(it.get("title", "")).strip().strip('"').strip('«').strip('»')
+                raw_url = str(it.get("url", "")).strip()
                 items_typst.append({
-                    "title": escape_typst_text(clean_t),
-                    "subtitle": escape_typst_text(it.get("subtitle", "")),
-                    "date": escape_typst_text(fmt_d),
-                    "formatted_date": escape_typst_text(fmt_d),
-                    "category": escape_typst_text(it.get("category", "")),
-                    "url": str(it.get("url", "")).strip(),
+                    "title": clean_t,
+                    "subtitle": str(it.get("subtitle", "") or ""),
+                    "date": str(fmt_d or ""),
+                    "formatted_date": str(fmt_d or ""),
+                    "category": str(it.get("category", "") or ""),
+                    "url": raw_url if (not raw_url or is_safe_url(raw_url, allow_fragment=False, allow_relative=True)) else "",
                     "enabled": bool(it.get("enabled", True)),
                 })
             bcopy["items_typst"] = items_typst
@@ -769,8 +842,24 @@ def _prepare_typst_payload(
     return payload
 
 
+_SAFE_TEMPLATE_ID_RE = re.compile(r"^[a-z0-9_]{1,64}$")
+
+
+def _resolve_safe_template_id(template_id: str | None) -> str:
+    """Validiert template_id gegen Traversal/Sonderzeichen und prüft Existenz innerhalb von TEMPLATES_DIR."""
+    raw = str(template_id or "").strip()
+    if raw and _SAFE_TEMPLATE_ID_RE.match(raw) and not raw.startswith("_"):
+        templates_root = TEMPLATES_DIR.resolve()
+        candidate = (templates_root / raw).resolve()
+        if candidate.is_relative_to(templates_root) and candidate.is_dir():
+            if (candidate / "template.typ").exists() or (candidate / "template.html.j2").exists():
+                return raw
+    return "investment_focus"
+
+
 def _get_template_typ_path(template_id: str) -> Path:
-    candidate = TEMPLATES_DIR / template_id / "template.typ"
+    safe_tpl_id = _resolve_safe_template_id(template_id)
+    candidate = TEMPLATES_DIR / safe_tpl_id / "template.typ"
     if candidate.exists():
         return candidate
     return TEMPLATES_DIR / "investment_focus" / "template.typ"
@@ -784,6 +873,7 @@ def _ensure_typst_workspace(template_id: str) -> tuple[Path, Path]:
     und invalidiert bei Template-Änderungen den `typst.Compiler`-Cache.
     Gibt (work_typ, TYPST_CACHE_DIR) zurück.
     """
+    safe_tpl_id = _resolve_safe_template_id(template_id)
     with _COMPILER_LOCK:
         TYPST_CACHE_DIR.mkdir(parents=True, exist_ok=True)
         common_changed = False
@@ -799,7 +889,7 @@ def _ensure_typst_workspace(template_id: str) -> tuple[Path, Path]:
                     _atomic_write_bytes(dst_file, src_file.read_bytes())
                     common_changed = True
 
-        template_path = _get_template_typ_path(template_id)
+        template_path = _get_template_typ_path(safe_tpl_id)
         tpl_folder_name = template_path.parent.name
         tpl_dst_dir = TYPST_CACHE_DIR / tpl_folder_name
         tpl_dst_dir.mkdir(parents=True, exist_ok=True)
@@ -816,7 +906,7 @@ def _ensure_typst_workspace(template_id: str) -> tuple[Path, Path]:
         if common_changed:
             invalidate_compiler_cache()
         elif tpl_changed:
-            invalidate_compiler_cache(template_id)
+            invalidate_compiler_cache(tpl_folder_name)
 
         return work_typ, TYPST_CACHE_DIR
 
@@ -832,22 +922,23 @@ def invalidate_compiler_cache(template_id: str | None = None) -> None:
     """Invalidiert den Typst.Compiler-Cache für ein Template oder alle Templates."""
     with _COMPILER_LOCK:
         if template_id:
-            _COMPILER_CACHE.pop(template_id, None)
+            _COMPILER_CACHE.pop(_resolve_safe_template_id(template_id), None)
         else:
             _COMPILER_CACHE.clear()
 
 
 def _get_or_create_compiler(template_id: str, work_typ: Path, root_dir: Path) -> typst.Compiler:
     """Holt eine wiederverwendbare Typst.Compiler-Instanz aus dem Cache oder initialisiert sie."""
+    cache_key = work_typ.parent.name
     with _COMPILER_LOCK:
-        compiler = _COMPILER_CACHE.get(template_id)
+        compiler = _COMPILER_CACHE.get(cache_key)
         if compiler is None:
             compiler = typst.Compiler(
                 input=work_typ,
                 root=root_dir,
                 font_paths=_get_font_paths(),
             )
-            _COMPILER_CACHE[template_id] = compiler
+            _COMPILER_CACHE[cache_key] = compiler
         return compiler
 
 
@@ -855,36 +946,53 @@ def _compile_typst(
     doc: ArticleDocument,
     output_format: str,
     interactive_links: bool = False,
+    preloaded_assets: dict[str, dict[str, Any]] | None = None,
 ) -> bytes | list[bytes]:
     """Gemeinsame Typst-Kompilierungspipeline für PDF (`pdf`) und Seiten-SVGs (`svg`)."""
     work_typ, work_dir = _ensure_typst_workspace(doc.template_id)
-    payload = _prepare_typst_payload(doc, work_dir, interactive_links=interactive_links)
+    tpl_key = work_typ.parent.name
+    tpl_lock = _get_template_lock(tpl_key)
+    payload = _prepare_typst_payload(
+        doc,
+        work_dir,
+        interactive_links=interactive_links,
+        preloaded_assets=preloaded_assets,
+    )
     article_json_str = json.dumps(payload, ensure_ascii=False)
 
-    try:
-        compiler = _get_or_create_compiler(doc.template_id, work_typ, work_dir)
-        with _COMPILER_LOCK:
+    with tpl_lock:
+        try:
+            compiler = _get_or_create_compiler(doc.template_id, work_typ, work_dir)
             return compiler.compile(
                 format=output_format,
                 sys_inputs={"article_json": article_json_str},
             )
-    except Exception as exc:
-        logger.warning(
-            f"Fehler im Typst.Compiler-Cache für {output_format.upper()} ({exc}), Fallback auf Einmal-Kompilierung."
-        )
-        invalidate_compiler_cache(doc.template_id)
-        return typst.compile(
-            input=work_typ,
-            root=work_dir,
-            format=output_format,
-            font_paths=_get_font_paths(),
-            sys_inputs={"article_json": article_json_str},
-        )
+        except Exception as exc:
+            logger.warning(
+                f"Fehler im Typst.Compiler-Cache für {output_format.upper()} ({exc}), Fallback auf Einmal-Kompilierung."
+            )
+            invalidate_compiler_cache(doc.template_id)
+            return typst.compile(
+                input=work_typ,
+                root=work_dir,
+                format=output_format,
+                font_paths=_get_font_paths(),
+                sys_inputs={"article_json": article_json_str},
+            )
 
 
-def render_pdf_bytes(doc: ArticleDocument, interactive_links: bool = False) -> bytes:
+def render_pdf_bytes(
+    doc: ArticleDocument,
+    interactive_links: bool = False,
+    preloaded_assets: dict[str, dict[str, Any]] | None = None,
+) -> bytes:
     """Kompiliert ein ArticleDocument mit der aktuellsten Typst-Engine zu einem PDF (bytes)."""
-    pdf_bytes = _compile_typst(doc, "pdf", interactive_links=interactive_links)
+    pdf_bytes = _compile_typst(
+        doc,
+        "pdf",
+        interactive_links=interactive_links,
+        preloaded_assets=preloaded_assets,
+    )
     if isinstance(pdf_bytes, list):
         if not pdf_bytes:
             raise RuntimeError("Typst lieferte kein PDF-Ergebnis.")
@@ -895,18 +1003,19 @@ def render_pdf_bytes(doc: ArticleDocument, interactive_links: bool = False) -> b
 def render_publication_package(doc: ArticleDocument, *, strict_pdf: bool = True) -> tuple[bytes | None, str]:
     """
     Rendert PDF und Web-HTML für einen Publikationsauftrag unter Verwendung
-    desselben Marktdatenstands für beide Ausgabeformate.
+    desselben Marktdatenstands und einmalig vorgeladener Grafik-Assets.
     """
+    preloaded_assets = _fetch_doc_asset_records(doc.blocks or [], article_id=doc.id)
     with publication_timeseries_snapshot(), publication_table_context():
         pdf_bytes: bytes | None = None
         try:
-            pdf_bytes = render_pdf_bytes(doc)
+            pdf_bytes = render_pdf_bytes(doc, preloaded_assets=preloaded_assets)
         except Exception as exc:
             logger.exception("PDF-Rendering für Publikationspaket fehlgeschlagen (%s): %s", doc.id, exc)
             if strict_pdf:
                 raise
             pdf_bytes = None
-        web_html = render_web_html(doc)
+        web_html = render_web_html(doc, preloaded_assets=preloaded_assets)
     return pdf_bytes, web_html
 
 
@@ -926,43 +1035,97 @@ def render_preview_svg_pages(doc: ArticleDocument) -> list[str]:
     return [p.decode("utf-8") for p in pages_bytes]
 
 
-_ANCHOR_TAG_RE = re.compile(r"<a\b([^>]*)>", re.IGNORECASE)
 _INLINE_FOOTNOTE_RE = re.compile(r"<footnote\b[^>]*>(.*?)</footnote\s*>", re.IGNORECASE | re.DOTALL)
-
-
-_HREF_ATTR_RE = re.compile(r"""\bhref\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))""", re.IGNORECASE)
+_VOID_HTML_TAGS = frozenset({"br", "hr", "img", "input", "meta", "link"})
 
 
 def _is_safe_web_url(url: str) -> bool:
-    u = (url or "").strip().lower()
-    if not u:
-        return False
-    if u.startswith(("#", "/")):
-        return True
-    return u.startswith(("http://", "https://", "mailto:"))
+    return is_safe_url(url, allow_fragment=True, allow_relative=True)
+
+
+class _InlineLinkNormalizer(HTMLParser):
+    """Normalisiert <a href>-Elemente via HTMLParser (ohne Tag-Regex)."""
+
+    def __init__(self) -> None:
+        super().__init__(convert_charrefs=False)
+        self.parts: list[str] = []
+
+    def _render_start(self, tag: str, attrs: list[tuple[str, str | None]], self_closing: bool = False) -> None:
+        t = tag.lower()
+        if t == "a":
+            norm_attrs: list[str] = []
+            for k, v in attrs:
+                key = (k or "").strip().lower()
+                if not key or key.startswith("on") or key in ("target", "rel"):
+                    continue
+                val = v or ""
+                if key == "href":
+                    decoded = html.unescape(val).strip()
+                    val = decoded if _is_safe_web_url(decoded) else "#"
+                norm_attrs.append(f'{key}="{html.escape(val, quote=True)}"')
+            norm_attrs.append('target="_blank"')
+            norm_attrs.append('rel="noopener noreferrer"')
+            attr_str = (" " + " ".join(norm_attrs)) if norm_attrs else ""
+            self.parts.append(f"<{tag}{attr_str}>")
+            return
+
+        out_attrs: list[str] = []
+        for k, v in attrs:
+            key = (k or "").strip()
+            if not key:
+                continue
+            if v is None:
+                out_attrs.append(key)
+            else:
+                out_attrs.append(f'{key}="{html.escape(v, quote=True)}"')
+        attr_str = (" " + " ".join(out_attrs)) if out_attrs else ""
+        suffix = " /" if (self_closing and t not in _VOID_HTML_TAGS) else ""
+        self.parts.append(f"<{tag}{attr_str}{suffix}>")
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        self._render_start(tag, attrs, self_closing=False)
+
+    def handle_startendtag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        self._render_start(tag, attrs, self_closing=True)
+
+    def handle_endtag(self, tag: str) -> None:
+        self.parts.append(f"</{tag}>")
+
+    def handle_data(self, data: str) -> None:
+        if data:
+            self.parts.append(data)
+
+    def handle_entityref(self, name: str) -> None:
+        self.parts.append(f"&{name};")
+
+    def handle_charref(self, name: str) -> None:
+        self.parts.append(f"&#{name};")
 
 
 def _normalize_inline_links_html(html_str: str) -> str:
     """Stellt sicher, dass alle <a>-Links sichere URL-Schemas sowie target='_blank' und rel='noopener noreferrer' tragen."""
     if not html_str or "<a" not in html_str.lower():
         return html_str
+    parser = _InlineLinkNormalizer()
+    try:
+        parser.feed(html_str)
+        parser.close()
+        return "".join(parser.parts)
+    except Exception:
+        return html.escape(re.sub(r"<[^>]+>", " ", html_str))
 
-    def _repl(match: re.Match[str]) -> str:
-        attrs = match.group(1) or ""
-        m_href = _HREF_ATTR_RE.search(attrs)
-        if m_href:
-            href_val = html.unescape(m_href.group(1) or m_href.group(2) or m_href.group(3) or "").strip()
-            if not _is_safe_web_url(href_val):
-                attrs = _HREF_ATTR_RE.sub('href="#"', attrs, count=1)
-        if not re.search(r"\btarget\s*=", attrs, re.IGNORECASE):
-            attrs += ' target="_blank"'
-        else:
-            attrs = re.sub(r'\btarget\s*=\s*(["\']).*?\1', 'target="_blank"', attrs, flags=re.IGNORECASE)
-        if not re.search(r"\brel\s*=", attrs, re.IGNORECASE):
-            attrs += ' rel="noopener noreferrer"'
-        return f"<a{attrs}>"
 
-    return _ANCHOR_TAG_RE.sub(_repl, html_str)
+def _format_web_table_cell_html(val: str) -> str:
+    """Bereinigt Tabellenzellen-Inhalt sicher für Inline-HTML-Ausgabe im Web-Template."""
+    if not val:
+        return ""
+    if not re.search(r"</?[a-zA-Z][^>]*>", val):
+        return str(_markup_escape(bind_number_units(val)))
+    norm = val.replace("\r\n", "\n").replace("\n", "<br>")
+    norm = re.sub(r"</(?:p|div)>\s*<(?:p|div)\b[^>]*>", "<br>", norm, flags=re.IGNORECASE)
+    norm = re.sub(r"</?(?:p|div)\b[^>]*>", "", norm, flags=re.IGNORECASE)
+    sanitized = sanitize_richtext_html(norm)
+    return bind_number_units_html(_normalize_inline_links_html(sanitized))
 
 
 def _transform_web_inline_footnotes(blocks: list[dict[str, Any]]) -> list[dict[str, str]]:
@@ -1028,7 +1191,10 @@ def _transform_web_inline_footnotes(blocks: list[dict[str, Any]]) -> list[dict[s
     return collected
 
 
-def render_web_html(doc: ArticleDocument) -> str:
+def render_web_html(
+    doc: ArticleDocument,
+    preloaded_assets: dict[str, dict[str, Any]] | None = None,
+) -> str:
     """
     Rendert ein ArticleDocument als eigenständiges, responsives HTML5-Dokument
     inkl. eingebetteter Data-URI-Grafiken aus der MSSQL-Datenbank.
@@ -1039,7 +1205,7 @@ def render_web_html(doc: ArticleDocument) -> str:
     for fn in payload["auto_footnotes"]:
         if fn.get("text"):
             fn["text"] = bind_number_units(fn["text"])
-    asset_records = _fetch_doc_asset_records(raw_blocks, article_id=doc.id)
+    asset_records = preloaded_assets if preloaded_assets is not None else _fetch_doc_asset_records(raw_blocks, article_id=doc.id)
     asset_uri_cache: dict[str, str] = {}
     for blk in raw_blocks:
         if blk.get("type") in ("richtext", "callout"):
@@ -1048,8 +1214,8 @@ def render_web_html(doc: ArticleDocument) -> str:
             for row in blk.get("rows", []) or []:
                 if isinstance(row, dict):
                     for k, v in list(row.items()):
-                        if isinstance(v, str) and v:
-                            row[k] = bind_number_units(v)
+                        if v is not None and str(v):
+                            row[k] = _format_web_table_cell_html(str(v))
         elif blk.get("type") in ("figure", "map"):
             blk["data_uri"] = _resolve_figure_data_uri(blk.get("asset_id", ""), asset_records, asset_uri_cache)
         elif blk.get("type") in ("db_chart", "custom_chart"):
@@ -1065,8 +1231,8 @@ def render_web_html(doc: ArticleDocument) -> str:
                 for row in media.get("rows", []) or []:
                     if isinstance(row, dict):
                         for k, v in list(row.items()):
-                            if isinstance(v, str) and v:
-                                row[k] = bind_number_units(v)
+                            if v is not None and str(v):
+                                row[k] = _format_web_table_cell_html(str(v))
             if mtype == "figure":
                 media["data_uri"] = _resolve_figure_data_uri(media.get("asset_id", ""), asset_records, asset_uri_cache)
             elif mtype in ("db_chart", "custom_chart"):
@@ -1097,1112 +1263,15 @@ def render_web_html(doc: ArticleDocument) -> str:
             _LOGO_DATA_URI_CACHE = f"data:image/svg+xml;base64,{b64_logo}"
         logo_data_uri = _LOGO_DATA_URI_CACHE or ""
 
-    tpl_name = f"{doc.template_id}/template.html.j2"
+    safe_tpl_id = _resolve_safe_template_id(doc.template_id)
+    tpl_name = f"{safe_tpl_id}/template.html.j2"
     try:
         tpl = _jinja_env.get_template(tpl_name)
     except jinja2.TemplateNotFound:
+        safe_tpl_id = "investment_focus"
         tpl = _jinja_env.get_template("investment_focus/template.html.j2")
 
-    return tpl.render(article=payload, template_mode=doc.template_id, logo_data_uri=logo_data_uri)
+    return tpl.render(article=payload, template_mode=safe_tpl_id, logo_data_uri=logo_data_uri)
 
 
-# ============================================================================
-# Microsoft Word (.docx) Export Generator im LUKB Corporate Design
-# ============================================================================
-
-def _set_docx_cell_background(cell, fill_hex: str) -> None:
-    tcPr = cell._tc.get_or_add_tcPr()
-    tcPr.append(parse_xml(f'<w:shd {nsdecls("w")} w:fill="{fill_hex}"/>'))
-
-
-def _set_docx_cell_margins(cell, top: int = 120, bottom: int = 120, left: int = 150, right: int = 150) -> None:
-    tcPr = cell._tc.get_or_add_tcPr()
-    tcMar = parse_xml(
-        f'<w:tcMar {nsdecls("w")}>'
-        f'<w:top w:w="{top}" w:type="dxa"/>'
-        f'<w:bottom w:w="{bottom}" w:type="dxa"/>'
-        f'<w:left w:w="{left}" w:type="dxa"/>'
-        f'<w:right w:w="{right}" w:type="dxa"/>'
-        f'</w:tcMar>'
-    )
-    tcPr.append(tcMar)
-
-
-def _svg_to_png_bytes(svg_markup: str, ppi: float = 144.0) -> bytes | None:
-    """Konvertiert SVG-Vektorgrafiken via temporäre Typst-Kompilierung in druckscharfe PNGs für Word (mit LRU-Cache)."""
-    if not svg_markup or not svg_markup.strip():
-        return None
-    cache_key = f"{ppi}:{hashlib.sha256(svg_markup.encode('utf-8')).hexdigest()}"
-    with _SVG_PNG_CACHE_LOCK:
-        cached = _SVG_PNG_CACHE.get(cache_key)
-        if cached is not None:
-            _SVG_PNG_CACHE.move_to_end(cache_key)
-            return cached
-    try:
-        with tempfile.TemporaryDirectory(prefix="lukb_svg2png_") as td:
-            tdp = Path(td)
-            svg_path = tdp / "chart.svg"
-            svg_path.write_text(svg_markup, encoding="utf-8")
-            typ_path = tdp / "render.typ"
-            typ_path.write_text(
-                '#set page(width: auto, height: auto, margin: 0pt)\n#image("chart.svg")',
-                encoding="utf-8",
-            )
-            png_bytes = typst.compile(
-                typ_path,
-                format="png",
-                ppi=ppi,
-                font_paths=_get_font_paths(),
-            )
-            if isinstance(png_bytes, list):
-                png_bytes = png_bytes[0]
-            if png_bytes:
-                with _SVG_PNG_CACHE_LOCK:
-                    _SVG_PNG_CACHE[cache_key] = png_bytes
-                    _SVG_PNG_CACHE.move_to_end(cache_key)
-                    while len(_SVG_PNG_CACHE) > _SVG_PNG_CACHE_MAX_SIZE:
-                        _SVG_PNG_CACHE.popitem(last=False)
-            return png_bytes
-    except Exception:
-        return None
-
-
-class _DocxHtmlRunParser(HTMLParser):
-    def __init__(self, paragraph, footnote_collector: list[dict[str, str]] | None = None) -> None:
-        super().__init__(convert_charrefs=True)
-        self.paragraph = paragraph
-        self.footnote_collector = footnote_collector
-        self.is_bold = False
-        self.is_italic = False
-        self.is_underline = False
-        self.in_footnote = False
-        self.current_footnote_parts: list[str] = []
-        self.link_stack: list[str] = []
-        self.tooltip_stack: list[str | None] = []
-
-    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
-        t = tag.lower()
-        if t in ("b", "strong"):
-            self.is_bold = True
-        elif t in ("i", "em"):
-            self.is_italic = True
-        elif t == "u":
-            self.is_underline = True
-        elif t == "br":
-            if not self.in_footnote:
-                self.paragraph.add_run().add_break()
-        elif t == "a":
-            href = ""
-            for k, v in attrs:
-                if k.lower() == "href" and v:
-                    href = v.strip()
-            self.link_stack.append(href)
-        elif t == "span":
-            tip = ""
-            for k, v in attrs:
-                if k.lower() in ("data-tooltip", "title") and v:
-                    tip = v.strip()
-            self.tooltip_stack.append(tip if tip else None)
-        elif t == "footnote":
-            self.in_footnote = True
-            self.current_footnote_parts = []
-
-    def handle_endtag(self, tag: str) -> None:
-        t = tag.lower()
-        if t in ("b", "strong"):
-            self.is_bold = False
-        elif t in ("i", "em"):
-            self.is_italic = False
-        elif t == "u":
-            self.is_underline = False
-        elif t == "a":
-            href = self.link_stack.pop() if self.link_stack else ""
-            if href and not self.in_footnote:
-                r = self.paragraph.add_run(" ↗")
-                r.font.size = Pt(8.5)
-                r.font.color.rgb = RGBColor(0x00, 0x5A, 0x9C)
-        elif t == "span":
-            if self.tooltip_stack:
-                self.tooltip_stack.pop()
-        elif t == "footnote":
-            self.in_footnote = False
-            fn_text = "".join(self.current_footnote_parts).strip()
-            self.current_footnote_parts = []
-            if self.footnote_collector is not None:
-                fn_num = len(self.footnote_collector) + 1
-                self.footnote_collector.append({"num": str(fn_num), "text": fn_text})
-                r = self.paragraph.add_run(f"[{fn_num}]")
-                r.font.superscript = True
-                r.font.bold = True
-                r.font.size = Pt(8.5)
-                r.font.color.rgb = RGBColor(0x00, 0x9F, 0xE3)
-            elif fn_text:
-                r = self.paragraph.add_run(f" [{fn_text}]")
-                r.font.size = Pt(8.0)
-                r.font.color.rgb = RGBColor(0x00, 0x9F, 0xE3)
-
-    def handle_data(self, data: str) -> None:
-        if not data:
-            return
-        if self.in_footnote:
-            self.current_footnote_parts.append(data)
-            return
-        run = self.paragraph.add_run(data)
-        run.bold = self.is_bold
-        run.italic = self.is_italic
-        run.underline = self.is_underline
-        if self.link_stack and self.link_stack[-1]:
-            run.font.color.rgb = RGBColor(0x00, 0x28, 0x55)
-
-
-_DOCX_BLOCK_SPLIT_RE = re.compile(r"<(p|li)([^>]*)>(.*?)</\1>", re.DOTALL | re.IGNORECASE)
-
-
-def _add_html_runs_to_paragraph(
-    paragraph,
-    html_fragment: str,
-    footnote_collector: list[dict[str, str]] | None = None,
-    already_sanitized: bool = False,
-) -> None:
-    if not html_fragment:
-        return
-    parser = _DocxHtmlRunParser(paragraph, footnote_collector=footnote_collector)
-    try:
-        frag = html_fragment if already_sanitized else sanitize_richtext_html(html_fragment)
-        parser.feed(frag)
-        parser.close()
-    except Exception:
-        # Fallback auf einfaches unescaping falls fehlerhaftes HTML
-        plain = re.sub(r"<[^>]+>", " ", html_fragment).strip()
-        paragraph.add_run(html.unescape(plain))
-
-
-def _render_richtext_into_docx(
-    doc_or_cell,
-    html_content: str,
-    footnote_collector: list[dict[str, str]] | None = None,
-) -> None:
-    sanitized = sanitize_richtext_html(html_content)
-    if "<p" not in sanitized and "<li" not in sanitized:
-        p = doc_or_cell.add_paragraph()
-        p.paragraph_format.space_after = Pt(6)
-        p.paragraph_format.line_spacing = 1.15
-        _add_html_runs_to_paragraph(p, sanitized, footnote_collector=footnote_collector, already_sanitized=True)
-        return
-
-    matches = list(_DOCX_BLOCK_SPLIT_RE.finditer(sanitized))
-    if not matches:
-        plain = re.sub(r"<[^>]+>", " ", sanitized).strip()
-        p = doc_or_cell.add_paragraph()
-        p.paragraph_format.space_after = Pt(6)
-        p.add_run(html.unescape(plain))
-        return
-
-    for m in matches:
-        tag = m.group(1).lower()
-        inner = m.group(3)
-        if tag == "li":
-            p = doc_or_cell.add_paragraph(style="List Bullet")
-            p.paragraph_format.space_after = Pt(3)
-            p.paragraph_format.line_spacing = 1.15
-            _add_html_runs_to_paragraph(p, inner, footnote_collector=footnote_collector, already_sanitized=True)
-        else:
-            p = doc_or_cell.add_paragraph()
-            p.paragraph_format.space_after = Pt(6)
-            p.paragraph_format.line_spacing = 1.15
-            _add_html_runs_to_paragraph(p, inner, footnote_collector=footnote_collector, already_sanitized=True)
-
-
-def _get_cached_logo_png_bytes() -> bytes | None:
-    """Rendert das statische LUKB-Logo einmalig als PNG für den Word-Export und cached es im Speicher."""
-    global _LOGO_PNG_CACHE
-    with _LOGO_CACHE_LOCK:
-        if _LOGO_PNG_CACHE is None and LUKB_LOGO_SVG_PATH.exists():
-            _LOGO_PNG_CACHE = _svg_to_png_bytes(
-                LUKB_LOGO_SVG_PATH.read_text(encoding="utf-8"), ppi=200.0
-            )
-        return _LOGO_PNG_CACHE
-
-
-def render_docx_bytes(doc_model: ArticleDocument) -> bytes:
-    """
-    Exportiert ein ArticleDocument als druckreifes, sauber formatiertes Microsoft Word Dokument (.docx)
-    im offiziellen LUKB Corporate Design (inkl. Tabellen, Callout-Boxen, Vektor-Charts als PNG, Metadaten).
-    """
-    doc = docx.Document()
-
-    # DIN A4 Seitenränder (oben 2.5cm, unten 2.5cm, links 2.2cm, rechts 2.2cm)
-    section = doc.sections[0]
-    section.top_margin = Inches(0.98)
-    section.bottom_margin = Inches(0.98)
-    section.left_margin = Inches(0.86)
-    section.right_margin = Inches(0.86)
-
-    # Standard-Schriftart: Calibri / Arial
-    style = doc.styles["Normal"]
-    style.font.name = "Calibri"
-    style.font.size = Pt(10)
-    style.font.color.rgb = RGBColor(0x1A, 0x24, 0x33)
-
-    meta = doc_model.metadata
-
-    # 1. Kopfbereich: LUKB Logo & Kategorie
-    logo_png = _get_cached_logo_png_bytes()
-    if logo_png:
-        doc.add_picture(io.BytesIO(logo_png), width=Inches(1.8))
-
-    cat_date_p = doc.add_paragraph()
-    cat_date_p.paragraph_format.space_before = Pt(8)
-    cat_date_p.paragraph_format.space_after = Pt(2)
-    cat_parts = []
-    if meta.category:
-        cat_parts.append(meta.category.upper())
-    formatted_date = format_publication_date(meta.publication_date)
-    if formatted_date:
-        cat_parts.append(formatted_date)
-    elif meta.publication_date:
-        cat_parts.append(meta.publication_date)
-    if not cat_parts:
-        cat_parts.append("LUKB INVESTMENT OFFICE NEWS")
-    r_cat = cat_date_p.add_run(" · ".join(cat_parts))
-    r_cat.bold = True
-    r_cat.font.size = Pt(9.5)
-    r_cat.font.color.rgb = RGBColor(0x00, 0x9F, 0xE3)
-
-    # 2. Titel & Untertitel
-    title_p = doc.add_paragraph()
-    title_p.paragraph_format.space_before = Pt(4)
-    title_p.paragraph_format.space_after = Pt(2)
-    title_p.alignment = WD_ALIGN_PARAGRAPH.LEFT
-    r_t = title_p.add_run(meta.title or "Publikation")
-    r_t.bold = True
-    r_t.font.size = Pt(22)
-    r_t.font.color.rgb = RGBColor(0x00, 0x28, 0x55)
-
-    if meta.subtitle:
-        sub_p = doc.add_paragraph()
-        sub_p.paragraph_format.space_before = Pt(0)
-        sub_p.paragraph_format.space_after = Pt(8)
-        sub_p.alignment = WD_ALIGN_PARAGRAPH.LEFT
-        r_s = sub_p.add_run(meta.subtitle)
-        r_s.font.size = Pt(11.5)
-        r_s.font.color.rgb = RGBColor(0x5A, 0x68, 0x7C)
-
-    # 3. Lead-Absatz
-    if meta.lead:
-        lead_p = doc.add_paragraph()
-        lead_p.paragraph_format.space_before = Pt(6)
-        lead_p.paragraph_format.space_after = Pt(8)
-        lead_p.alignment = WD_ALIGN_PARAGRAPH.LEFT
-        r_l = lead_p.add_run(meta.lead)
-        r_l.bold = True
-        r_l.font.size = Pt(10.5)
-        r_l.font.color.rgb = RGBColor(0x00, 0x28, 0x55)
-
-    # 4. Autorenzeile
-    if meta.authors:
-        auth_p = doc.add_paragraph()
-        auth_p.paragraph_format.space_before = Pt(0)
-        auth_p.paragraph_format.space_after = Pt(6)
-        r_albl = auth_p.add_run("Verfasst von: ")
-        r_albl.font.size = Pt(8.5)
-        r_albl.font.color.rgb = RGBColor(0x5A, 0x68, 0x7C)
-        for idx, a in enumerate(meta.authors):
-            if idx > 0:
-                auth_p.add_run(" · ")
-            r_aname = auth_p.add_run(a.name)
-            r_aname.bold = True
-            r_aname.font.size = Pt(8.5)
-            if a.role:
-                r_arole = auth_p.add_run(f" ({a.role})")
-                r_arole.font.size = Pt(8.5)
-                r_arole.font.color.rgb = RGBColor(0x5A, 0x68, 0x7C)
-
-    # Schlagwörter / Tags
-    if meta.tags:
-        tags_p = doc.add_paragraph()
-        tags_p.paragraph_format.space_before = Pt(2)
-        tags_p.paragraph_format.space_after = Pt(10)
-        rtlbl = tags_p.add_run("Schlagwörter: ")
-        rtlbl.font.size = Pt(8.5)
-        rtlbl.font.color.rgb = RGBColor(0x5A, 0x68, 0x7C)
-        rtlbl.bold = True
-        for t_idx, tag in enumerate(meta.tags):
-            if t_idx > 0:
-                tags_p.add_run("  •  ")
-            rtag = tags_p.add_run(tag)
-            rtag.font.size = Pt(8.5)
-            rtag.font.color.rgb = RGBColor(0x00, 0x28, 0x55)
-
-    # 5. Inhaltsblöcke rendern
-    common_payload = _prepare_common_article_payload(doc_model)
-    raw_common_blocks = common_payload.get("blocks", [])
-    docx_asset_records = _fetch_doc_asset_records(raw_common_blocks, article_id=doc_model.id)
-    grouped_blocks = _group_blocks_into_render_items(raw_common_blocks)
-    docx_inline_footnotes: list[dict[str, str]] = []
-    docx_has_footnotes_block = False
-
-    def _render_block(container, blk):
-        nonlocal docx_has_footnotes_block
-        btype = blk.get("type")
-        if btype == "heading":
-            lvl = int(blk.get("level") or 1)
-            p = container.add_paragraph()
-            p.paragraph_format.space_before = Pt(14 if lvl == 1 else (10 if lvl == 2 else 8))
-            p.paragraph_format.space_after = Pt(3)
-            r = p.add_run(blk.get("text", ""))
-            r.bold = True
-            if lvl == 1:
-                r.font.size = Pt(13)
-                r.font.color.rgb = RGBColor(0x00, 0x28, 0x55)
-            elif lvl == 2:
-                r.font.size = Pt(11.5)
-                r.font.color.rgb = RGBColor(0x00, 0x5A, 0x9C)
-            else:
-                r.font.size = Pt(10.5)
-                r.font.color.rgb = RGBColor(0x1A, 0x24, 0x33)
-
-        elif btype == "richtext":
-            _render_richtext_into_docx(container, blk.get("html", ""), footnote_collector=docx_inline_footnotes)
-
-        elif btype == "callout":
-            tbl = container.add_table(rows=1, cols=1)
-            tbl.alignment = WD_TABLE_ALIGNMENT.CENTER
-            cell = tbl.rows[0].cells[0]
-            _set_docx_cell_background(cell, "E4F4FE")
-            _set_docx_cell_margins(cell, top=140, bottom=140, left=180, right=180)
-            tcPr = cell._tc.get_or_add_tcPr()
-            tcBorders = parse_xml(
-                f'<w:tcBorders {nsdecls("w")}>'
-                f'<w:top w:val="single" w:sz="4" w:space="0" w:color="D6DEE8"/>'
-                f'<w:left w:val="single" w:sz="24" w:space="0" w:color="009FE3"/>'
-                f'<w:bottom w:val="single" w:sz="4" w:space="0" w:color="D6DEE8"/>'
-                f'<w:right w:val="single" w:sz="4" w:space="0" w:color="D6DEE8"/>'
-                f'</w:tcBorders>'
-            )
-            tcPr.append(tcBorders)
-            c_title = blk.get("title", "").strip()
-            if c_title:
-                cp = cell.paragraphs[0]
-                cp.paragraph_format.space_after = Pt(4)
-                cr = cp.add_run(c_title)
-                cr.bold = True
-                cr.font.size = Pt(10)
-                cr.font.color.rgb = RGBColor(0x00, 0x28, 0x55)
-            _render_richtext_into_docx(cell, blk.get("html", ""), footnote_collector=docx_inline_footnotes)
-            container.add_paragraph().paragraph_format.space_after = Pt(4)
-
-        elif btype in ("figure", "map", "db_chart", "custom_chart"):
-            g_title = blk.get("title", "").strip()
-            if g_title:
-                pt = container.add_paragraph()
-                pt.paragraph_format.space_before = Pt(12)
-                pt.paragraph_format.space_after = Pt(2)
-                r = pt.add_run(g_title)
-                r.bold = True
-                r.font.size = Pt(10.5)
-                r.font.color.rgb = RGBColor(0x00, 0x28, 0x55)
-
-            g_sub = blk.get("subtitle", "").strip()
-            if g_sub:
-                ps = container.add_paragraph()
-                ps.paragraph_format.space_before = Pt(0)
-                ps.paragraph_format.space_after = Pt(6)
-                r = ps.add_run(g_sub)
-                r.font.size = Pt(8.5)
-                r.font.color.rgb = RGBColor(0x5A, 0x68, 0x7C)
-
-            img_bytes = None
-            if btype in ("db_chart", "custom_chart"):
-                svg_code = render_block_chart_svg(
-                    blk,
-                    embed_fonts=False,
-                    max_date=doc_model.metadata.publication_date,
-                )
-                img_bytes = _svg_to_png_bytes(svg_code, ppi=144.0)
-            else:
-                asset_id = blk.get("asset_id", "")
-                if asset_id:
-                    rec = docx_asset_records.get(asset_id)
-                    if rec and rec.get("data"):
-                        data = rec["data"]
-                        mime = rec.get("mime_type", "")
-                        if "svg" in mime.lower() or rec.get("filename", "").lower().endswith(".svg"):
-                            img_bytes = _svg_to_png_bytes(data.decode("utf-8", errors="ignore"), ppi=144.0)
-                        else:
-                            img_bytes = data
-            src = blk.get("source", "").strip()
-            if img_bytes:
-                try:
-                    p_pic = container.add_paragraph()
-                    p_pic.paragraph_format.space_before = Pt(4)
-                    p_pic.paragraph_format.space_after = Pt(2)
-                    if src:
-                        p_pic.paragraph_format.keep_with_next = True
-                    r_pic = p_pic.add_run()
-                    scale_pct = max(75, min(100, int(blk.get("scale_pct") or 100)))
-                    scale_mode = blk.get("scale_mode") or "proportional"
-                    if btype == "figure" and scale_mode == "original":
-                        pic = r_pic.add_picture(io.BytesIO(img_bytes))
-                        max_w = Inches(6.0)
-                        if pic.width > max_w:
-                            ratio = max_w / pic.width
-                            pic.width = max_w
-                            pic.height = int(pic.height * ratio)
-                    elif btype == "figure" and scale_pct < 100 and scale_mode == "squeeze_y":
-                        pic = r_pic.add_picture(io.BytesIO(img_bytes), width=Inches(6.0))
-                        pic.height = int(pic.height * (scale_pct / 100.0))
-                    elif btype == "figure" and scale_pct < 100:
-                        r_pic.add_picture(io.BytesIO(img_bytes), width=Inches(6.0 * (scale_pct / 100.0)))
-                    else:
-                        r_pic.add_picture(io.BytesIO(img_bytes), width=Inches(6.0))
-                except Exception:
-                    pass
-
-            if src:
-                psrc = container.add_paragraph()
-                psrc.paragraph_format.space_before = Pt(3)
-                psrc.paragraph_format.space_after = Pt(8)
-                r = psrc.add_run(src)
-                r.font.size = Pt(8.0)
-                r.font.color.rgb = RGBColor(0x5A, 0x68, 0x7C)
-                r.italic = True
-
-        elif btype == "table":
-            tbl_title = blk.get("title", "").strip()
-            if tbl_title:
-                pt = container.add_paragraph()
-                pt.paragraph_format.space_before = Pt(12)
-                pt.paragraph_format.space_after = Pt(2)
-                r = pt.add_run(tbl_title)
-                r.bold = True
-                r.font.size = Pt(10.5)
-                r.font.color.rgb = RGBColor(0x00, 0x28, 0x55)
-
-            cols = blk.get("columns", [])
-            rows = blk.get("rows", [])
-            show_header = blk.get("show_header", True)
-            raw_font_step = blk.get("font_size_step", 0)
-            try:
-                font_step = max(-2, min(0, int(raw_font_step or 0)))
-            except (TypeError, ValueError):
-                font_step = 0
-            table_font_pt = max(5.0, 8.5 + font_step * 0.7)
-            raw_row_step = blk.get("row_spacing_step", 0)
-            try:
-                row_step = max(-2, min(0, int(raw_row_step or 0)))
-            except (TypeError, ValueError):
-                row_step = 0
-            hdr_pad_y = 45 if row_step == -2 else (85 if row_step == -1 else 130)
-            body_pad_y = 25 if row_step == -2 else (55 if row_step == -1 else 90)
-            if cols:
-                total_rows = len(rows) + (1 if show_header else 0)
-                t = container.add_table(rows=total_rows, cols=len(cols))
-                t.alignment = WD_TABLE_ALIGNMENT.CENTER
-                t.autofit = False
-
-                fallback_w = 100.0 / max(1, len(cols))
-                weights: list[float] = []
-                for col in cols:
-                    try:
-                        w = float(col.get("width") or fallback_w)
-                    except (TypeError, ValueError):
-                        w = fallback_w
-                    weights.append(w if w > 0 else fallback_w)
-                total_weight = sum(weights) or 100.0
-                total_table_inches = 6.5
-
-                is_lukb_design = blk.get("table_design", "lukb_design") != "standard"
-                if show_header:
-                    hdr_cells = t.rows[0].cells
-                    for c_idx, col in enumerate(cols):
-                        col_w = Inches(total_table_inches * (weights[c_idx] / total_weight))
-                        t.columns[c_idx].width = col_w
-                        cell = hdr_cells[c_idx]
-                        cell.width = col_w
-                        cell.vertical_alignment = WD_ALIGN_VERTICAL.TOP
-                        _set_docx_cell_background(cell, "FFFFFF" if is_lukb_design else "002855")
-                        _set_docx_cell_margins(cell, top=hdr_pad_y, bottom=hdr_pad_y, left=150, right=150)
-                        p = cell.paragraphs[0]
-                        c_align = col.get("align")
-                        p.alignment = (
-                            WD_ALIGN_PARAGRAPH.RIGHT if c_align == "right"
-                            else WD_ALIGN_PARAGRAPH.CENTER if c_align == "center"
-                            else WD_ALIGN_PARAGRAPH.JUSTIFY if c_align == "justify"
-                            else WD_ALIGN_PARAGRAPH.LEFT
-                        )
-                        run = p.add_run(col.get("title", ""))
-                        run.bold = True
-                        run.font.color.rgb = RGBColor(0x1A, 0x24, 0x33) if is_lukb_design else RGBColor(0xFF, 0xFF, 0xFF)
-                        run.font.size = Pt(table_font_pt)
-
-                src = blk.get("source", "").strip()
-                row_offset = 1 if show_header else 0
-                for r_idx, row in enumerate(rows):
-                    is_total = blk.get("highlight_last_row") and (r_idx == len(rows) - 1)
-                    is_last_row = (r_idx == len(rows) - 1)
-                    row_cells = t.rows[r_idx + row_offset].cells
-                    if is_lukb_design:
-                        bg_hex = "BCE2FE" if is_total else "FFFFFF"
-                    else:
-                        bg_hex = "E6EEF7" if is_total else ("F4F7FA" if r_idx % 2 == 1 else "FFFFFF")
-                    for c_idx, col in enumerate(cols):
-                        col_w = Inches(total_table_inches * (weights[c_idx] / total_weight))
-                        if not show_header:
-                            t.columns[c_idx].width = col_w
-                        cell = row_cells[c_idx]
-                        cell.width = col_w
-                        cell.vertical_alignment = WD_ALIGN_VERTICAL.TOP
-                        _set_docx_cell_background(cell, bg_hex)
-                        _set_docx_cell_margins(cell, top=body_pad_y, bottom=body_pad_y, left=150, right=150)
-                        p = cell.paragraphs[0]
-                        c_align = col.get("align")
-                        p.alignment = (
-                            WD_ALIGN_PARAGRAPH.RIGHT if c_align == "right"
-                            else WD_ALIGN_PARAGRAPH.CENTER if c_align == "center"
-                            else WD_ALIGN_PARAGRAPH.JUSTIFY if c_align == "justify"
-                            else WD_ALIGN_PARAGRAPH.LEFT
-                        )
-                        if is_last_row and src:
-                            p.paragraph_format.keep_with_next = True
-                        val = str(row.get(col.get("field", ""), ""))
-                        cell_color = (
-                            RGBColor(0x1A, 0x24, 0x33) if is_lukb_design
-                            else (RGBColor(0x00, 0x28, 0x55) if is_total else RGBColor(0x1A, 0x24, 0x33))
-                        )
-                        if re.search(r"</?(?:b|strong|i|em|u|sub|sup|a|br|p|div|span)\b", val, re.IGNORECASE):
-                            norm_val = val.replace("\r\n", "\n").replace("\n", "<br>")
-                            norm_val = re.sub(r"</(?:p|div)>\s*<(?:p|div)\b[^>]*>", "<br>", norm_val, flags=re.IGNORECASE)
-                            norm_val = re.sub(r"</?(?:p|div)\b[^>]*>", "", norm_val, flags=re.IGNORECASE)
-                            _add_html_runs_to_paragraph(p, norm_val, footnote_collector=docx_inline_footnotes)
-                            for run in p.runs:
-                                run.font.size = Pt(table_font_pt)
-                                if is_total:
-                                    run.bold = True
-                                if run.font.color.rgb is None:
-                                    run.font.color.rgb = cell_color
-                        else:
-                            run = p.add_run(val)
-                            run.bold = is_total
-                            run.font.color.rgb = cell_color
-                            run.font.size = Pt(table_font_pt)
-
-                for m in blk.get("merges") or []:
-                    try:
-                        r0 = int(m.get("row", 0))
-                        c0 = int(m.get("col", 0))
-                        rspan = int(m.get("rowspan", 1))
-                        cspan = int(m.get("colspan", 1))
-                    except (TypeError, ValueError):
-                        continue
-                    if r0 < 0 or c0 < 0 or r0 >= len(rows) or c0 >= len(cols):
-                        continue
-                    r1 = min(len(rows) - 1, r0 + max(1, rspan) - 1)
-                    c1 = min(len(cols) - 1, c0 + max(1, cspan) - 1)
-                    if r1 == r0 and c1 == c0:
-                        continue
-                    for rr in range(r0, r1 + 1):
-                        for cc in range(c0, c1 + 1):
-                            if rr != r0 or cc != c0:
-                                t.cell(rr + row_offset, cc).text = ""
-                    t.cell(r0 + row_offset, c0).merge(t.cell(r1 + row_offset, c1))
-
-            if src:
-                psrc = container.add_paragraph()
-                psrc.paragraph_format.space_before = Pt(3)
-                psrc.paragraph_format.space_after = Pt(8)
-                r = psrc.add_run(src)
-                r.font.size = Pt(8.0)
-                r.font.color.rgb = RGBColor(0x5A, 0x68, 0x7C)
-                r.italic = True
-
-        elif btype == "media_text":
-            mt_title = blk.get("title", "").strip()
-            if mt_title:
-                pt = container.add_paragraph()
-                pt.paragraph_format.space_before = Pt(10)
-                pt.paragraph_format.space_after = Pt(4)
-                r = pt.add_run(mt_title)
-                r.bold = True
-                r.font.size = Pt(10.5)
-                r.font.color.rgb = RGBColor(0x00, 0x28, 0x55)
-
-            media = blk.get("media") if isinstance(blk.get("media"), dict) else {}
-            mtype = blk.get("media_type") or media.get("type") or "figure"
-            media_copy = dict(media)
-            media_copy["type"] = mtype
-            pos = blk.get("media_position", "auto")
-            aside_html = (blk.get("aside_html") or "").strip()
-            style_preset = blk.get("style_preset", "plain")
-
-            def _render_mt_media(target_container, img_width_in: float):
-                if mtype == "table":
-                    _render_block(target_container, media_copy)
-                else:
-                    img_bytes = None
-                    if mtype in ("db_chart", "custom_chart"):
-                        svg_code = render_block_chart_svg(
-                            media_copy,
-                            embed_fonts=False,
-                            max_date=doc_model.metadata.publication_date,
-                        )
-                        img_bytes = _svg_to_png_bytes(svg_code, ppi=144.0)
-                    else:
-                        aid = media_copy.get("asset_id", "")
-                        if aid:
-                            rec = docx_asset_records.get(aid)
-                            if rec and rec.get("data"):
-                                data = rec["data"]
-                                mime = rec.get("mime_type", "")
-                                if "svg" in mime.lower() or rec.get("filename", "").lower().endswith(".svg"):
-                                    img_bytes = _svg_to_png_bytes(data.decode("utf-8", errors="ignore"), ppi=144.0)
-                                else:
-                                    img_bytes = data
-                    if img_bytes:
-                        try:
-                            p_pic = target_container.add_paragraph()
-                            p_pic.paragraph_format.space_before = Pt(2)
-                            p_pic.paragraph_format.space_after = Pt(2)
-                            p_pic.add_run().add_picture(io.BytesIO(img_bytes), width=Inches(img_width_in))
-                        except Exception:
-                            pass
-
-            if pos in ("top", "bottom"):
-                if pos == "top":
-                    _render_mt_media(container, 5.8)
-                    _render_richtext_into_docx(container, blk.get("html", ""), footnote_collector=docx_inline_footnotes)
-                else:
-                    _render_richtext_into_docx(container, blk.get("html", ""), footnote_collector=docx_inline_footnotes)
-                    _render_mt_media(container, 5.8)
-                if aside_html:
-                    _render_richtext_into_docx(container, aside_html, footnote_collector=docx_inline_footnotes)
-            else:
-                num_cols = 3 if aside_html else 2
-                tbl = container.add_table(rows=1, cols=num_cols)
-                tbl.alignment = WD_TABLE_ALIGNMENT.CENTER
-                tbl.autofit = False
-                total_w = 6.5
-                m_pct = float(blk.get("media_width_pct") or 30) / 100.0
-                a_pct = float(blk.get("aside_width_pct") or 26) / 100.0 if aside_html else 0.0
-                t_pct = max(0.2, 1.0 - m_pct - a_pct)
-                if pos == "right":
-                    col_specs = [("text", t_pct), ("media", m_pct)]
-                else:
-                    col_specs = [("media", m_pct), ("text", t_pct)]
-                if aside_html:
-                    col_specs.append(("aside", a_pct))
-
-                bg_hex = None
-                if style_preset == "zebra" and (blk.get("_zebra_index", 0) % 2 == 0):
-                    bg_hex = "F4F7FA"
-                elif style_preset == "card":
-                    bg_hex = "FFFFFF"
-
-                for c_idx, (kind, pct) in enumerate(col_specs):
-                    cw = Inches(total_w * pct)
-                    tbl.columns[c_idx].width = cw
-                    cell = tbl.rows[0].cells[c_idx]
-                    cell.width = cw
-                    cell.vertical_alignment = WD_ALIGN_VERTICAL.TOP
-                    if bg_hex:
-                        _set_docx_cell_background(cell, bg_hex)
-                    _set_docx_cell_margins(cell, top=110, bottom=110, left=120, right=120)
-                    tcPr = cell._tc.get_or_add_tcPr()
-                    border_col = "D6DEE8" if style_preset == "card" else "FFFFFF"
-                    border_val = "single" if style_preset == "card" else "none"
-                    tcPr.append(parse_xml(
-                        f'<w:tcBorders {nsdecls("w")}>'
-                        f'<w:top w:val="{border_val}" w:sz="4" w:space="0" w:color="{border_col}"/>'
-                        f'<w:left w:val="{border_val}" w:sz="4" w:space="0" w:color="{border_col}"/>'
-                        f'<w:bottom w:val="{border_val}" w:sz="4" w:space="0" w:color="{border_col}"/>'
-                        f'<w:right w:val="{border_val}" w:sz="4" w:space="0" w:color="{border_col}"/>'
-                        f'</w:tcBorders>'
-                    ))
-                    if kind == "media":
-                        _render_mt_media(cell, max(1.2, total_w * pct - 0.25))
-                    elif kind == "text":
-                        _render_richtext_into_docx(cell, blk.get("html", ""), footnote_collector=docx_inline_footnotes)
-                    else:
-                        _render_richtext_into_docx(cell, aside_html, footnote_collector=docx_inline_footnotes)
-                container.add_paragraph().paragraph_format.space_after = Pt(2)
-
-        elif btype == "spacer":
-            h_mm = blk.get("height_mm", 8)
-            p = container.add_paragraph()
-            p.paragraph_format.space_after = Pt(round(h_mm * 2.83465))
-
-        elif btype == "colbreak":
-            if blk.get("mode", "column") == "page" and hasattr(container, "add_page_break"):
-                container.add_page_break()
-            else:
-                # Im linearen Word-Dokument dient der Spaltenumbruch als dezenter Abschnittstrenner
-                p = container.add_paragraph()
-                p.paragraph_format.space_before = Pt(10)
-                p.paragraph_format.space_after = Pt(10)
-
-        elif btype == "kpi_cards":
-            kpi_title = str(blk.get("title", "") or "").strip()
-            kpi_sub = str(blk.get("subtitle", "") or "").strip()
-            if kpi_title:
-                pt = container.add_paragraph()
-                pt.paragraph_format.space_before = Pt(10)
-                pt.paragraph_format.space_after = Pt(2 if kpi_sub else 5)
-                r = pt.add_run(kpi_title)
-                r.bold = True
-                r.font.size = Pt(10.5)
-                r.font.color.rgb = RGBColor(0x00, 0x28, 0x55)
-            if kpi_sub:
-                ps = container.add_paragraph()
-                ps.paragraph_format.space_before = Pt(0)
-                ps.paragraph_format.space_after = Pt(5)
-                r = ps.add_run(kpi_sub)
-                r.font.size = Pt(8.5)
-                r.font.color.rgb = RGBColor(0x5A, 0x68, 0x7C)
-
-            cards = [c for c in (blk.get("cards") or []) if isinstance(c, dict)]
-            if cards:
-                req_cols = int(blk.get("columns_count") or 0)
-                is_col = blk.get("layout", "full") == "column"
-                max_cols = 2 if is_col else 4
-                n_cols = min(len(cards), req_cols if req_cols > 0 else max_cols, max_cols)
-                n_cols = max(1, n_cols)
-                n_rows = (len(cards) + n_cols - 1) // n_cols
-                style_preset = blk.get("style_preset", "tint")
-
-                tbl = container.add_table(rows=n_rows, cols=n_cols)
-                tbl.alignment = WD_TABLE_ALIGNMENT.CENTER
-                tbl.autofit = False
-                col_w = Inches(6.5 / n_cols)
-
-                for r_idx in range(n_rows):
-                    for c_idx in range(n_cols):
-                        card_idx = r_idx * n_cols + c_idx
-                        cell = tbl.rows[r_idx].cells[c_idx]
-                        cell.width = col_w
-                        cell.vertical_alignment = WD_ALIGN_VERTICAL.TOP
-                        if card_idx >= len(cards):
-                            tcPr = cell._tc.get_or_add_tcPr()
-                            tcPr.append(parse_xml(
-                                f'<w:tcBorders {nsdecls("w")}>'
-                                f'<w:top w:val="none"/><w:left w:val="none"/>'
-                                f'<w:bottom w:val="none"/><w:right w:val="none"/>'
-                                f'</w:tcBorders>'
-                            ))
-                            continue
-
-                        card = cards[card_idx]
-                        pal = get_kpi_tone_palette(card.get("tone"))
-                        accent_hex = pal["accent"].lstrip("#")
-                        tint_hex = pal["tint"].lstrip("#")
-                        border_hex = pal["border"].lstrip("#")
-
-                        if style_preset == "tint":
-                            bg_hex = tint_hex
-                            top_b, left_b, bot_b, right_b = (
-                                f'w:val="single" w:sz="6" w:color="{border_hex}"',
-                                f'w:val="single" w:sz="6" w:color="{border_hex}"',
-                                f'w:val="single" w:sz="6" w:color="{border_hex}"',
-                                f'w:val="single" w:sz="6" w:color="{border_hex}"',
-                            )
-                        elif style_preset == "card_accent_top":
-                            bg_hex = "FFFFFF"
-                            top_b = f'w:val="single" w:sz="16" w:color="{accent_hex}"'
-                            left_b = right_b = bot_b = 'w:val="single" w:sz="4" w:color="D6DEE8"'
-                        elif style_preset == "card_accent_left":
-                            bg_hex = "FAFBFD"
-                            left_b = f'w:val="single" w:sz="20" w:color="{accent_hex}"'
-                            top_b = right_b = bot_b = 'w:val="single" w:sz="4" w:color="D6DEE8"'
-                        else:
-                            bg_hex = "FFFFFF"
-                            top_b = left_b = right_b = bot_b = 'w:val="single" w:sz="4" w:color="D6DEE8"'
-
-                        _set_docx_cell_background(cell, bg_hex)
-                        kpi_pad_y = 110
-                        _set_docx_cell_margins(cell, top=kpi_pad_y, bottom=kpi_pad_y, left=150, right=150)
-                        tcPr = cell._tc.get_or_add_tcPr()
-                        tcPr.append(parse_xml(
-                            f'<w:tcBorders {nsdecls("w")}>'
-                            f'<w:top {top_b} w:space="0"/>'
-                            f'<w:left {left_b} w:space="0"/>'
-                            f'<w:bottom {bot_b} w:space="0"/>'
-                            f'<w:right {right_b} w:space="0"/>'
-                            f'</w:tcBorders>'
-                        ))
-
-                        p_head = cell.paragraphs[0]
-                        p_head.paragraph_format.space_before = Pt(0)
-                        p_head.paragraph_format.space_after = Pt(3)
-                        icon_id = str(card.get("icon", "") or "").strip()
-                        if icon_id:
-                            badge_svg = render_kpi_icon_svg(
-                                icon_id,
-                                stroke_color=pal["accent"],
-                                size_px=36,
-                                badge_bg=pal["badge"],
-                            )
-                            png_bytes = _svg_to_png_bytes(badge_svg, ppi=144.0) if badge_svg else None
-                            if png_bytes:
-                                try:
-                                    p_head.add_run().add_picture(io.BytesIO(png_bytes), width=Inches(0.24))
-                                    p_head.add_run("  ")
-                                except Exception:
-                                    pass
-                        lbl_txt = str(card.get("label", "") or "").strip()
-                        if lbl_txt:
-                            r_lbl = p_head.add_run(lbl_txt)
-                            r_lbl.bold = True
-                            r_lbl.font.size = Pt(8.0)
-                            r_lbl.font.color.rgb = RGBColor(0x5A, 0x68, 0x7C)
-
-                        val_txt = str(card.get("value", "") or "").strip()
-                        if val_txt:
-                            p_val = cell.add_paragraph()
-                            p_val.paragraph_format.space_before = Pt(0)
-                            p_val.paragraph_format.space_after = Pt(5)
-                            r_val = p_val.add_run(val_txt)
-                            r_val.bold = True
-                            r_val.font.size = Pt(13.0)
-                            r_val.font.color.rgb = RGBColor(0x00, 0x28, 0x55)
-
-                        sub_txt = str(card.get("subtext", "") or "").strip()
-                        if sub_txt:
-                            p_sub = cell.add_paragraph()
-                            p_sub.paragraph_format.space_before = Pt(0)
-                            p_sub.paragraph_format.space_after = Pt(0)
-                            r_sub = p_sub.add_run(sub_txt)
-                            r_sub.font.size = Pt(8.0)
-                            r_sub.font.color.rgb = RGBColor(0x5A, 0x68, 0x7C)
-
-            kpi_src = str(blk.get("source", "") or "").strip()
-            if kpi_src:
-                psrc = container.add_paragraph()
-                psrc.paragraph_format.space_before = Pt(3)
-                psrc.paragraph_format.space_after = Pt(6)
-                r = psrc.add_run(kpi_src)
-                r.font.size = Pt(8.0)
-                r.font.color.rgb = RGBColor(0x5A, 0x68, 0x7C)
-                r.italic = True
-            else:
-                container.add_paragraph().paragraph_format.space_after = Pt(4)
-
-        elif btype == "quote":
-            tbl = container.add_table(rows=1, cols=1)
-            tbl.alignment = WD_TABLE_ALIGNMENT.CENTER
-            cell = tbl.rows[0].cells[0]
-            _set_docx_cell_background(cell, "F8FAFC")
-            _set_docx_cell_margins(cell, top=140, bottom=140, left=200, right=160)
-            tcPr = cell._tc.get_or_add_tcPr()
-            tcBorders = parse_xml(
-                f'<w:tcBorders {nsdecls("w")}>'
-                f'<w:left w:val="single" w:sz="24" w:space="0" w:color="009FE3"/>'
-                f'<w:top w:val="none"/>'
-                f'<w:bottom w:val="none"/>'
-                f'<w:right w:val="none"/>'
-                f'</w:tcBorders>'
-            )
-            tcPr.append(tcBorders)
-            p = cell.paragraphs[0]
-            p.paragraph_format.space_before = Pt(0)
-            p.paragraph_format.space_after = Pt(4)
-            quote_text = blk.get("quote", "").strip()
-            rq = p.add_run(f"«{quote_text}»" if quote_text else "")
-            rq.italic = True
-            rq.font.size = Pt(10.5)
-            rq.font.color.rgb = RGBColor(0x00, 0x28, 0x55)
-
-            author = blk.get("author", "").strip()
-            source = blk.get("source", "").strip()
-            if author or source:
-                pa = cell.add_paragraph()
-                pa.paragraph_format.space_before = Pt(2)
-                pa.paragraph_format.space_after = Pt(0)
-                if author:
-                    ra = pa.add_run(author)
-                    ra.bold = True
-                    ra.font.size = Pt(8.5)
-                    ra.font.color.rgb = RGBColor(0x00, 0x28, 0x55)
-                if author and source:
-                    rm = pa.add_run(" · ")
-                    rm.font.size = Pt(8.5)
-                if source:
-                    rs = pa.add_run(source)
-                    rs.font.size = Pt(8.0)
-                    rs.font.color.rgb = RGBColor(0x5A, 0x68, 0x7C)
-            container.add_paragraph().paragraph_format.space_after = Pt(4)
-
-        elif btype == "divider":
-            style = blk.get("style", "solid")
-            tbl = container.add_table(rows=1, cols=1)
-            tbl.alignment = WD_TABLE_ALIGNMENT.CENTER
-            cell = tbl.rows[0].cells[0]
-            tcPr = cell._tc.get_or_add_tcPr()
-            val_border = "dashed" if style == "dashed" else ("dotted" if style == "dots" else "single")
-            tcBorders = parse_xml(
-                f'<w:tcBorders {nsdecls("w")}>'
-                f'<w:top w:val="none"/>'
-                f'<w:left w:val="none"/>'
-                f'<w:bottom w:val="{val_border}" w:sz="6" w:space="0" w:color="CBD5E1"/>'
-                f'<w:right w:val="none"/>'
-                f'</w:tcBorders>'
-            )
-            tcPr.append(tcBorders)
-            p = cell.paragraphs[0]
-            p.paragraph_format.space_before = Pt(2)
-            p.paragraph_format.space_after = Pt(2)
-            container.add_paragraph().paragraph_format.space_after = Pt(2)
-
-        elif btype == "footnotes":
-            docx_has_footnotes_block = True
-            title = blk.get("title", "").strip() or "Anmerkungen & Quellen"
-            p = container.add_paragraph()
-            p.paragraph_format.space_before = Pt(12)
-            p.paragraph_format.space_after = Pt(4)
-            rt = p.add_run(title)
-            rt.bold = True
-            rt.font.size = Pt(11.5)
-            rt.font.color.rgb = RGBColor(0x00, 0x5A, 0x9C)
-
-            combined_fn = list(blk.get("items", []))
-            existing_fn_texts = {str(it.get("text", "")).strip() for it in combined_fn}
-            for inf in docx_inline_footnotes:
-                if inf["text"] and inf["text"] not in existing_fn_texts:
-                    combined_fn.append(inf)
-                    existing_fn_texts.add(inf["text"])
-
-            for item in combined_fn:
-                num = str(item.get("num", "")).strip()
-                text = str(item.get("text", "")).strip()
-                pi = container.add_paragraph()
-                pi.paragraph_format.space_before = Pt(0)
-                pi.paragraph_format.space_after = Pt(2)
-                if num:
-                    rn = pi.add_run(f"[{num}] ")
-                    rn.bold = True
-                    rn.font.size = Pt(8.0)
-                    rn.font.color.rgb = RGBColor(0x00, 0x9F, 0xE3)
-                rtxt = pi.add_run(text)
-                rtxt.font.size = Pt(8.0)
-                rtxt.font.color.rgb = RGBColor(0x5A, 0x68, 0x7C)
-
-        elif btype == "glossary":
-            all_items = blk.get("all_items") or _resolve_glossary_items(blk, common_payload.get("blocks", []))
-            if all_items:
-                title = blk.get("title", "").strip() or "Glossar & Begriffserklärungen"
-                p = container.add_paragraph()
-                p.paragraph_format.space_before = Pt(12)
-                p.paragraph_format.space_after = Pt(4)
-                rt = p.add_run(title)
-                rt.bold = True
-                rt.font.size = Pt(11.5)
-                rt.font.color.rgb = RGBColor(0x00, 0x5A, 0x9C)
-
-                for item in all_items:
-                    pi = container.add_paragraph()
-                    pi.paragraph_format.space_before = Pt(0)
-                    pi.paragraph_format.space_after = Pt(3)
-                    r_term = pi.add_run(item["term"] + " — ")
-                    r_term.bold = True
-                    r_term.font.size = Pt(8.5)
-                    r_term.font.color.rgb = RGBColor(0x00, 0x28, 0x55)
-                    r_def = pi.add_run(item["definition"])
-                    r_def.font.size = Pt(8.5)
-                    r_def.font.color.rgb = RGBColor(0x1A, 0x24, 0x33)
-
-        elif btype == "publications":
-            title = blk.get("title", "").strip() or "Weitere Publikationen"
-            p = container.add_paragraph()
-            p.paragraph_format.space_before = Pt(12)
-            p.paragraph_format.space_after = Pt(4)
-            rt = p.add_run(title)
-            rt.bold = True
-            rt.font.size = Pt(11)
-            rt.font.color.rgb = RGBColor(0x00, 0x5A, 0x9C)
-
-            for item in blk.get("items", []):
-                if not item.get("enabled", True):
-                    continue
-                pi = container.add_paragraph()
-                pi.paragraph_format.space_before = Pt(1)
-                pi.paragraph_format.space_after = Pt(2)
-                pi.paragraph_format.left_indent = Pt(14)
-                pi.paragraph_format.first_line_indent = Pt(-14)
-                r_dash = pi.add_run("– ")
-                r_dash.bold = False
-                r_dash.font.size = Pt(8.5)
-                r_dash.font.color.rgb = RGBColor(0x00, 0x5A, 0x9C)
-                clean_title = item.get("clean_title") or item.get("title", "").strip().strip('"').strip('«').strip('»')
-                fmt_d = item.get("formatted_date") or format_publication_date(item.get("date", "")) or item.get("date", "")
-                text_content = f'"{clean_title}"'
-                if fmt_d:
-                    text_content += f" vom {fmt_d}"
-                url = str(item.get("url", "")).strip()
-                if url:
-                    text_content += " ↗"
-                r_item = pi.add_run(text_content)
-                r_item.bold = False
-                r_item.font.size = Pt(8.5)
-                r_item.font.color.rgb = RGBColor(0x00, 0x28, 0x55)
-
-        elif btype == "textbox_group":
-            tbl = container.add_table(rows=1, cols=1)
-            tbl.alignment = WD_TABLE_ALIGNMENT.CENTER
-            cell = tbl.rows[0].cells[0]
-            _set_docx_cell_background(cell, "BCE2FE")
-            _set_docx_cell_margins(cell, top=140, bottom=140, left=180, right=180)
-            tcPr = cell._tc.get_or_add_tcPr()
-            tcBorders = parse_xml(
-                f'<w:tcBorders {nsdecls("w")}>'
-                f'<w:top w:val="single" w:sz="6" w:space="0" w:color="002855"/>'
-                f'<w:left w:val="single" w:sz="6" w:space="0" w:color="002855"/>'
-                f'<w:bottom w:val="single" w:sz="6" w:space="0" w:color="002855"/>'
-                f'<w:right w:val="single" w:sz="6" w:space="0" w:color="002855"/>'
-                f'</w:tcBorders>'
-            )
-            tcPr.append(tcBorders)
-            for child in blk.get("children", []):
-                _render_block(cell, child)
-            container.add_paragraph().paragraph_format.space_after = Pt(4)
-
-        elif btype == "grid_group":
-            cells = blk.get("cells") or [[c] for c in blk.get("children", [])]
-            if cells:
-                cols_n = max(1, min(3, int(blk.get("columns", 2) or 2)))
-                rows_n = (len(cells) + cols_n - 1) // cols_n
-                tbl = container.add_table(rows=rows_n, cols=cols_n)
-                tbl.alignment = WD_TABLE_ALIGNMENT.CENTER
-                tblPr = tbl._tbl.tblPr
-                tblPr.append(
-                    parse_xml(
-                        f'<w:tblBorders {nsdecls("w")}>'
-                        f'<w:top w:val="none"/><w:left w:val="none"/>'
-                        f'<w:bottom w:val="none"/><w:right w:val="none"/>'
-                        f'<w:insideH w:val="none"/><w:insideV w:val="none"/>'
-                        f'</w:tblBorders>'
-                    )
-                )
-                for idx, cell_items in enumerate(cells):
-                    r_i = idx // cols_n
-                    c_i = idx % cols_n
-                    cell = tbl.rows[r_i].cells[c_i]
-                    cell.vertical_alignment = WD_ALIGN_VERTICAL.TOP
-                    _set_docx_cell_margins(cell, top=60, bottom=60, left=80, right=80)
-                    for item in cell_items:
-                        _render_block(cell, item)
-                container.add_paragraph().paragraph_format.space_after = Pt(4)
-
-    for item in grouped_blocks:
-        _render_block(doc, item)
-
-    if docx_inline_footnotes and not docx_has_footnotes_block:
-        _render_block(
-            doc,
-            {
-                "type": "footnotes",
-                "title": "Anmerkungen & Quellen",
-                "items": docx_inline_footnotes,
-            },
-        )
-
-    out_stream = io.BytesIO()
-    doc.save(out_stream)
-    return out_stream.getvalue()
+from services.docx_renderer import render_docx_bytes  # noqa: F401, E402

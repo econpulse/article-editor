@@ -15,9 +15,8 @@ from typing import Any
 
 from sqlalchemy import desc, func, or_, select
 
+import config
 from config import (
-    PORTAL_ADMINS,
-    PORTAL_PUBLISHERS,
     is_global_admin,
     is_technical_session_user,
     normalize_user_id,
@@ -105,6 +104,22 @@ def get_user_article_role(article_id: str, user_id: str | None) -> str | None:
         return str(role) if role in ARTICLE_ROLE_CAPABILITIES else None
 
 
+def _is_user_active_in_session(session, uid: str) -> bool:
+    if not uid or is_technical_session_user(uid):
+        return False
+    row = session.get(UserRoleModel, uid)
+    return bool(row.is_active) if row is not None else True
+
+
+def _is_global_admin_in_session(session, uid: str) -> bool:
+    if not uid or is_technical_session_user(uid):
+        return False
+    if uid in config.PORTAL_ADMINS:
+        return True
+    row = session.get(UserRoleModel, uid)
+    return bool(row and row.is_active and row.is_admin)
+
+
 def check_article_permission(
     article_id: str,
     user_id: str | None,
@@ -119,16 +134,27 @@ def check_article_permission(
     uid = normalize_user_id(user_id)
     if not article_id or not uid or is_technical_session_user(uid):
         return False
-    if not is_user_active(uid):
-        return False
 
-    if allow_admin_override and is_global_admin(uid):
-        return True
+    with get_db_session() as session:
+        if uid not in config.PORTAL_ADMINS and not _is_user_active_in_session(session, uid):
+            return False
 
-    role = get_user_article_role(article_id, uid)
-    if not role:
-        return False
-    return action in ARTICLE_ROLE_CAPABILITIES.get(role, frozenset())
+        if allow_admin_override:
+            if is_global_admin is not config.is_global_admin:
+                if is_global_admin(uid):
+                    return True
+            elif _is_global_admin_in_session(session, uid):
+                return True
+
+        role = session.scalar(
+            select(ArticlePermissionModel.role).where(
+                ArticlePermissionModel.article_id == article_id,
+                ArticlePermissionModel.user_id == uid,
+            )
+        )
+        if role not in ARTICLE_ROLE_CAPABILITIES:
+            return False
+        return action in ARTICLE_ROLE_CAPABILITIES.get(str(role), frozenset())
 
 
 def get_accessible_article_ids(user_id: str | None) -> set[str]:
@@ -136,7 +162,7 @@ def get_accessible_article_ids(user_id: str | None) -> set[str]:
     uid = normalize_user_id(user_id)
     if not uid or is_technical_session_user(uid):
         return set()
-    if not is_user_active(uid):
+    if uid not in config.PORTAL_ADMINS and not is_user_active(uid):
         return set()
     with get_db_session() as session:
         rows = session.scalars(
@@ -326,6 +352,8 @@ def transfer_article_ownership(
         return {"success": False, "error": "Nicht authentifiziert."}
     if not target or is_technical_session_user(target):
         return {"success": False, "error": "Ungültige Ziel-Benutzerkennung."}
+    if not is_user_active(target):
+        return {"success": False, "error": f"Benutzerkonto '{target}' ist deaktiviert."}
     if not check_article_permission(article_id, actor, "assign", allow_admin_override=True):
         return {"success": False, "error": "Keine Berechtigung zum Übertragen der Verantwortung."}
 
@@ -384,6 +412,27 @@ def set_global_user_role(
         return {"success": False, "error": "Nur Administratoren dürfen globale Rollen ändern."}
     if not target or is_technical_session_user(target):
         return {"success": False, "error": "Ungültige Benutzerkennung."}
+    if is_active is False:
+        if target == actor:
+            return {"success": False, "error": "Sie können Ihr eigenes Konto nicht deaktivieren."}
+        if target in config.PORTAL_ADMINS:
+            return {"success": False, "error": "In der Startkonfiguration (PORTAL_ADMINS) hinterlegte Konten können nicht deaktiviert werden."}
+    if not is_admin and target == actor and target not in config.PORTAL_ADMINS:
+        # Schutz vor Selbst-Entzug des letzten Admin-Kontos
+        with get_db_session() as check_sess:
+            other_db_admins = check_sess.scalar(
+                select(func.count(UserRoleModel.user_id)).where(
+                    UserRoleModel.is_admin.is_(True),
+                    UserRoleModel.is_active.is_(True),
+                    UserRoleModel.user_id != target,
+                )
+            ) or 0
+            env_other_admins = [a for a in config.PORTAL_ADMINS if a != target]
+            if not other_db_admins and not env_other_admins:
+                return {"success": False, "error": "Der letzte aktive Administrator kann sich nicht selbst herabstufen."}
+
+    eff_is_admin = False if is_active is False else bool(is_admin)
+    eff_can_publish = False if is_active is False else bool(can_publish)
 
     clean_name = (display_name or "").strip()
     with get_db_session() as session:
@@ -399,8 +448,8 @@ def set_global_user_role(
             else None
         )
         if row:
-            row.is_admin = bool(is_admin)
-            row.can_publish = bool(can_publish)
+            row.is_admin = eff_is_admin
+            row.can_publish = eff_can_publish
             if clean_name:
                 row.display_name = clean_name
             if is_active is not None:
@@ -415,8 +464,8 @@ def set_global_user_role(
                 UserRoleModel(
                     user_id=target,
                     display_name=final_name,
-                    is_admin=bool(is_admin),
-                    can_publish=bool(can_publish),
+                    is_admin=eff_is_admin,
+                    can_publish=eff_can_publish,
                     is_active=final_active,
                     updated_by=actor,
                 )
@@ -429,8 +478,8 @@ def set_global_user_role(
             details={
                 "old": old_state,
                 "new": {
-                    "is_admin": bool(is_admin),
-                    "can_publish": bool(can_publish),
+                    "is_admin": eff_is_admin,
+                    "can_publish": eff_can_publish,
                     "display_name": final_name,
                     "is_active": final_active,
                 },
@@ -440,8 +489,8 @@ def set_global_user_role(
         "success": True,
         "user_id": target,
         "display_name": final_name,
-        "is_admin": bool(is_admin),
-        "can_publish": bool(can_publish),
+        "is_admin": eff_is_admin,
+        "can_publish": eff_can_publish,
         "is_active": final_active,
     }
 
@@ -461,7 +510,7 @@ def set_user_active_status(
         return {"success": False, "error": "Ungültige Benutzerkennung."}
     if not is_active and target == actor:
         return {"success": False, "error": "Sie können Ihr eigenes Konto nicht deaktivieren."}
-    if not is_active and target in PORTAL_ADMINS:
+    if not is_active and target in config.PORTAL_ADMINS:
         return {"success": False, "error": "In der Startkonfiguration (PORTAL_ADMINS) hinterlegte Konten können nicht deaktiviert werden."}
 
     with get_db_session() as session:
@@ -510,7 +559,7 @@ def delete_user_account(
         return {"success": False, "error": "Ungültige Benutzerkennung."}
     if target == actor:
         return {"success": False, "error": "Sie können Ihr eigenes Konto nicht löschen."}
-    if target in PORTAL_ADMINS or target in PORTAL_PUBLISHERS:
+    if target in config.PORTAL_ADMINS or target in config.PORTAL_PUBLISHERS:
         return {"success": False, "error": "In der Env-Konfiguration hinterlegte Benutzer können nicht gelöscht werden."}
 
     with get_db_session() as session:
@@ -556,20 +605,20 @@ def delete_user_account(
 def list_known_users() -> list[dict[str, Any]]:
     """Liefert alle bekannten Benutzerkennungen inkl. Alias, Aktiv-Status und Löschbarkeit."""
     users_map: dict[str, dict[str, Any]] = {}
-    for uid in PORTAL_ADMINS:
+    for uid in config.PORTAL_ADMINS:
         if not is_technical_session_user(uid):
             users_map[uid] = {
                 "user_id": uid,
                 "display_name": uid,
                 "is_admin": True,
-                "can_publish": uid in PORTAL_PUBLISHERS,
+                "can_publish": uid in config.PORTAL_PUBLISHERS,
                 "is_active": True,
                 "source": "env",
                 "assigned_article_count": 0,
                 "active_published_count": 0,
                 "can_delete": False,
             }
-    for uid in PORTAL_PUBLISHERS:
+    for uid in config.PORTAL_PUBLISHERS:
         if not is_technical_session_user(uid):
             entry = users_map.setdefault(
                 uid,
@@ -603,7 +652,7 @@ def list_known_users() -> list[dict[str, Any]]:
                     "can_delete": False,
                 },
             )
-            entry["is_active"] = bool(r.is_active) if entry["source"] != "env" else True
+            entry["is_active"] = bool(r.is_active) if r.user_id not in config.PORTAL_ADMINS else True
             if entry["is_active"]:
                 entry["is_admin"] = bool(entry["is_admin"] or r.is_admin)
                 entry["can_publish"] = bool(entry["can_publish"] or r.can_publish)
@@ -651,8 +700,8 @@ def list_known_users() -> list[dict[str, Any]]:
                 entry["source"] == "db"
                 and entry["assigned_article_count"] == 0
                 and entry["active_published_count"] == 0
-                and uid not in PORTAL_ADMINS
-                and uid not in PORTAL_PUBLISHERS
+                and uid not in config.PORTAL_ADMINS
+                and uid not in config.PORTAL_PUBLISHERS
             )
 
     return sorted(users_map.values(), key=lambda x: x["user_id"])
@@ -663,7 +712,7 @@ def list_review_assignments(user_id: str | None) -> list[dict[str, Any]]:
     Liefert für Prüfberechtigte die ihnen zugeteilten Artikel mit Stand und Status.
     """
     uid = normalize_user_id(user_id)
-    if not uid or is_technical_session_user(uid):
+    if not uid or is_technical_session_user(uid) or (uid not in config.PORTAL_ADMINS and not is_user_active(uid)):
         return []
 
     with get_db_session() as session:
@@ -720,7 +769,14 @@ def list_admin_articles(
     und zugewiesenen Benutzern.
     """
     with get_db_session() as session:
-        stmt = select(ArticleModel).order_by(desc(ArticleModel.updated_at))
+        stmt = select(
+            ArticleModel.id,
+            ArticleModel.title,
+            ArticleModel.status,
+            ArticleModel.version,
+            ArticleModel.updated_at,
+            ArticleModel.updated_by,
+        ).order_by(desc(ArticleModel.updated_at))
         if search_query and search_query.strip():
             q = f"%{search_query.strip()}%"
             stmt = stmt.where(
@@ -731,11 +787,13 @@ def list_admin_articles(
                     ArticleModel.updated_by.ilike(q),
                 )
             )
-        articles = session.scalars(stmt).all()
+        if only_orphans:
+            stmt = stmt.where(~ArticleModel.id.in_(select(ArticlePermissionModel.article_id)))
+        articles = session.execute(stmt).all()
         aids = [a.id for a in articles]
 
         perms_by_aid: dict[str, list[dict[str, str]]] = {}
-        if aids:
+        if aids and not only_orphans:
             for i in range(0, len(aids), 1000):
                 perm_rows = session.scalars(
                     select(ArticlePermissionModel).where(ArticlePermissionModel.article_id.in_(aids[i : i + 1000]))
@@ -749,8 +807,6 @@ def list_admin_articles(
         for a in articles:
             perms = perms_by_aid.get(a.id, [])
             is_orphan = len(perms) == 0
-            if only_orphans and not is_orphan:
-                continue
             res.append(
                 {
                     "id": a.id,

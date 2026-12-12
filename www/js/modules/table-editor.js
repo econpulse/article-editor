@@ -14,6 +14,7 @@
 
   const tableDbMeta = {};
   const pendingTableResolves = {};
+  const tableElStore = new WeakMap();
   let tableResolveReqSeq = 0;
   let copiedRangeBindings = null;
   let copiedSingleBinding = null;
@@ -62,12 +63,13 @@
     if (keys.length === 0) return;
     if (!window.Shiny || !window.Shiny.setInputValue) return;
     const reqId = ++tableResolveReqSeq;
+    const art = E.state && E.state.article ? E.state.article : null;
     pendingTableResolves[reqId] = {
       blk: blk,
+      articleId: art ? (art.id || "") : "",
       markDirtyOnResolve: !!markDirtyOnResolve,
       onDone: typeof onDone === "function" ? onDone : null,
     };
-    const art = E.state && E.state.article ? E.state.article : null;
     window.Shiny.setInputValue(
       "lukb_resolve_table_cells",
       {
@@ -87,7 +89,20 @@
     const reqId = msg.request_id;
     const pending = reqId && pendingTableResolves[reqId] ? pendingTableResolves[reqId] : null;
     if (reqId) delete pendingTableResolves[reqId];
-    const blk = pending ? pending.blk : null;
+    if (
+      pending &&
+      pending.articleId &&
+      E.state &&
+      E.state.article &&
+      pending.articleId !== E.state.article.id
+    ) {
+      return;
+    }
+    const rawBlk = pending ? pending.blk : null;
+    const blk =
+      rawBlk && typeof E.resolveCurrentBlock === "function"
+        ? E.resolveCurrentBlock(rawBlk) || rawBlk
+        : rawBlk;
     if (!blk || !Array.isArray(blk.rows)) return;
     const results = msg.results && typeof msg.results === "object" ? msg.results : {};
     const metaMap = (tableDbMeta[blk.id] = tableDbMeta[blk.id] || {});
@@ -111,12 +126,13 @@
         blk.rows[rIdx][colField] = formatted;
         changed = true;
       }
-      if (blk._tableEl) {
+      const tblEl = tableElStore.get(blk);
+      if (tblEl) {
         const colIdx = Array.isArray(blk.columns)
           ? blk.columns.findIndex(function (c) { return c.field === colField; })
           : -1;
         if (colIdx >= 0) {
-          const td = blk._tableEl.querySelector('td[data-row-idx="' + rIdx + '"][data-col-idx="' + colIdx + '"]');
+          const td = tblEl.querySelector('td[data-row-idx="' + rIdx + '"][data-col-idx="' + colIdx + '"]');
           if (td) {
             td.classList.toggle("is-db-na", formatted.trim() === "#NA");
             const binding = blk.cell_bindings && blk.cell_bindings[key];
@@ -178,11 +194,11 @@
     if (!TABLE_CELL_HTML_TAG_RE.test(raw)) {
       return raw;
     }
-    const tmp = document.createElement("div");
-    tmp.innerHTML = raw
+    const normalized = raw
       .replace(/<br\s*\/?>/gi, "\n")
       .replace(/<\/(?:p|div)>/gi, "\n");
-    return (tmp.textContent || tmp.innerText || "").replace(/\n+$/, "");
+    const doc = new DOMParser().parseFromString(normalized, "text/html");
+    return (doc.body.textContent || "").replace(/\n+$/, "");
   }
 
   const CELL_FORMAT_SPECS = {
@@ -1916,6 +1932,7 @@
       });
       blk.rows.shift();
       adjustMergesOnRowsDelete(0, 0);
+      adjustBindingsOnRowsDelete(0, 0);
       resetTableSelectionForStructuralChange();
       renderGrid();
       markDirty();
@@ -2124,7 +2141,7 @@
       const tbl = document.createElement("table");
       tbl.className = "cms-grid-editor";
       tblRef = tbl;
-      blk._tableEl = tbl;
+      tableElStore.set(blk, tbl);
 
       if (!Array.isArray(blk.columns) || blk.columns.length === 0) {
         blk.columns = [{ field: "col_1", title: "Spalte 1", align: "left", width: 100 }];
@@ -2572,6 +2589,7 @@
         const k = e.key.toLowerCase();
         if (k === "b" || k === "i" || k === "u") {
           e.preventDefault();
+          e.stopPropagation();
           const cmd = k === "b" ? "bold" : k === "i" ? "italic" : "underline";
           applyFormatToSelectedRange(cmd);
           return;

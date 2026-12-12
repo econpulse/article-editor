@@ -18,6 +18,7 @@ from database.permissions import (
     check_article_permission,
     get_user_article_role,
     has_multiple_collaborators,
+    is_user_active,
 )
 from database.suggestions_repo import get_own_open_suggestion_doc, list_article_suggestions_for_user
 from database.repository import (
@@ -46,8 +47,19 @@ from services.renderer import render_preview_pdf_base64, render_web_html
 
 logger = logging.getLogger("lukb_cms.state")
 
-# Prozessweite Begrenzung gleichzeitiger Renderaufträge (zusätzlich zum Typst-Lock)
-_PROCESS_RENDER_SEMAPHORE = asyncio.Semaphore(2)
+# Prozessweite Begrenzung gleichzeitiger Renderaufträge (lazy pro Event-Loop)
+_RENDER_SEMAPHORES: dict[int, asyncio.Semaphore] = {}
+_BACKGROUND_TASKS: set[asyncio.Task[Any]] = set()
+
+
+def _get_render_semaphore() -> asyncio.Semaphore:
+    loop = asyncio.get_running_loop()
+    key = id(loop)
+    sem = _RENDER_SEMAPHORES.get(key)
+    if sem is None:
+        sem = asyncio.Semaphore(2)
+        _RENDER_SEMAPHORES[key] = sem
+    return sem
 
 
 class SessionState:
@@ -101,6 +113,10 @@ class SessionState:
         """True nur bei einer echten, nicht-technischen Benutzeridentität."""
         return not is_technical_session_user(self.current_user)
 
+    def is_active_authenticated(self) -> bool:
+        """True nur wenn authentifiziert UND Konto aktiv in io_user_roles."""
+        return self.is_authenticated and is_user_active(self.current_user_id)
+
     def can_access_article(
         self,
         article_id: str,
@@ -117,6 +133,13 @@ class SessionState:
         )
 
     def _revoke_article_from_session(self, revoked_article_id: str) -> None:
+        self._load_seq += 1
+        self._preview_pending_job = None
+        if self._preview_worker_task is not None and not self._preview_worker_task.done():
+            try:
+                self._preview_worker_task.cancel()
+            except Exception:
+                pass
         if revoked_article_id:
             self._revoked_article_ids.add(revoked_article_id)
         if self._active_article_id_plain == revoked_article_id:
@@ -135,9 +158,14 @@ class SessionState:
                 self._preview_worker_task.cancel()
             except Exception:
                 pass
+        from server.collab import remove_peer_sync
+
+        prev_aid = remove_peer_sync(self.session_id)
         try:
             loop = asyncio.get_running_loop()
-            loop.create_task(cleanup_peer(self.session_id))
+            task = loop.create_task(cleanup_peer(self.session_id, prev_article_id=prev_aid))
+            _BACKGROUND_TASKS.add(task)
+            task.add_done_callback(_BACKGROUND_TASKS.discard)
         except Exception:
             pass
 
@@ -247,7 +275,7 @@ class SessionState:
         preview_error: str | None = None
         web_html: str | None = None
 
-        async with _PROCESS_RENDER_SEMAPHORE:
+        async with _get_render_semaphore():
             if include_typst:
                 try:
                     pdf_base64 = await asyncio.to_thread(render_preview_pdf_base64, doc)
@@ -389,6 +417,12 @@ class SessionState:
     async def load_and_broadcast_article(self, article_id: str) -> None:
         """Lädt einen berechtigten Artikel, setzt den Session-Zustand und informiert Co-Autoren."""
         self._load_seq += 1
+        self._preview_pending_job = None
+        if self._preview_worker_task is not None and not self._preview_worker_task.done():
+            try:
+                self._preview_worker_task.cancel()
+            except Exception:
+                pass
         req_seq = self._load_seq
         uid = self.current_user_id
 
@@ -411,7 +445,7 @@ class SessionState:
                 if first_id:
                     loaded_doc = get_article(first_id)
             if loaded_doc is None:
-                return None, {}, [], None
+                return None, {}, [], None, "viewer", [], [], False, None
             a_map = collect_article_assets_map(loaded_doc)
             tickers = list_available_tickers(limit=25)
             pub_sync = get_published_sync_status(loaded_doc.id)
@@ -509,6 +543,16 @@ async def safe_session_send(
     except Exception as exc:
         logger.debug("Senden von %s fehlgeschlagen: %s", msg_type, exc)
         return False
+
+
+async def is_state_active_authenticated(state: Any) -> bool:
+    """Prüft aktiv & authentifiziert auch auf Test-FakeStates sicher ohne AttributeError."""
+    if state is None:
+        return False
+    fn = getattr(state, "is_active_authenticated", None)
+    if callable(fn):
+        return bool(await asyncio.to_thread(fn))
+    return bool(getattr(state, "is_authenticated", False))
 
 
 def safe_notify(

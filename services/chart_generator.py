@@ -201,7 +201,12 @@ def generate_db_chart_svg(
         )
 
     requested_tickers = [it["ticker"] for it in configured_items]
-    end_date_limit = max_date or block_data.get("end_date")
+    parsed_max = parse_flexible_date(max_date)
+    parsed_blk_end = parse_flexible_date(block_data.get("end_date"))
+    if parsed_max is not None and parsed_blk_end is not None:
+        end_date_limit: str | date | None = min(parsed_max, parsed_blk_end)
+    else:
+        end_date_limit = parsed_max or parsed_blk_end or max_date or block_data.get("end_date")
     query_start_date = compute_lookback_start_date(start_date_str, configured_items)
     display_start_dt = parse_flexible_date(start_date_str)
     try:

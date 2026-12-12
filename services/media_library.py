@@ -21,7 +21,7 @@ from typing import Any
 
 from sqlalchemy import desc, func, or_, select
 
-from config import can_publish, is_global_admin, normalize_user_id
+from config import can_publish, is_global_admin, is_technical_session_user, normalize_user_id
 from database.connection import get_db_session
 from database.models import (
     ArticleModel,
@@ -30,7 +30,7 @@ from database.models import (
     MediaUsageModel,
     MediaVersionModel,
 )
-from database.permissions import check_article_permission, get_accessible_article_ids, record_audit_log
+from database.permissions import check_article_permission, get_accessible_article_ids, is_user_active, record_audit_log
 from schemas.article import ArticleDocument
 
 logger = logging.getLogger(__name__)
@@ -153,6 +153,8 @@ def add_media_version(
     Bestehende Artikelreferenzen bleiben unverändert auf ihrer bisherigen `asset_id`/Version.
     """
     uid = normalize_user_id(user_id)
+    if not uid or is_technical_session_user(uid) or not is_user_active(uid):
+        return {"success": False, "error": "Keine Berechtigung zum Aktualisieren dieses Mediathek-Eintrags."}
     new_asset_id = f"asset_{uuid.uuid4().hex[:12]}"
     thumb = thumbnail_data_uri if thumbnail_data_uri is not None else _build_thumbnail_data_uri(mime_type, data)
 
@@ -160,8 +162,13 @@ def add_media_version(
         entry = session.get(MediaEntryModel, media_id)
         if not entry:
             return {"success": False, "error": "Mediathek-Eintrag nicht gefunden."}
-        if entry.origin_article_id and not (
-            is_global_admin(uid) or check_article_permission(entry.origin_article_id, uid, "edit")
+        if entry.origin_article_id:
+            if not (is_global_admin(uid) or check_article_permission(entry.origin_article_id, uid, "edit")):
+                return {"success": False, "error": "Keine Berechtigung zum Aktualisieren dieses Mediathek-Eintrags."}
+        elif not (
+            is_global_admin(uid)
+            or can_publish(uid)
+            or normalize_user_id(entry.created_by) == uid
         ):
             return {"success": False, "error": "Keine Berechtigung zum Aktualisieren dieses Mediathek-Eintrags."}
 
@@ -209,12 +216,19 @@ def add_media_version(
 def request_media_release(media_id: str, user_id: str) -> dict[str, Any]:
     """Ein für den Quellartikel Berechtigter stösst die Freigabe für die Mediathek an."""
     uid = normalize_user_id(user_id)
+    if not uid or is_technical_session_user(uid) or not is_user_active(uid):
+        return {"success": False, "error": "Keine Berechtigung zum Anstossen der Freigabe."}
     with get_db_session() as session:
         entry = session.get(MediaEntryModel, media_id)
         if not entry:
             return {"success": False, "error": "Mediathek-Eintrag nicht gefunden."}
-        if entry.origin_article_id and not (
-            is_global_admin(uid) or check_article_permission(entry.origin_article_id, uid, "edit")
+        if entry.origin_article_id:
+            if not (is_global_admin(uid) or check_article_permission(entry.origin_article_id, uid, "edit")):
+                return {"success": False, "error": "Keine Berechtigung zum Anstossen der Freigabe."}
+        elif not (
+            is_global_admin(uid)
+            or can_publish(uid)
+            or normalize_user_id(entry.created_by) == uid
         ):
             return {"success": False, "error": "Keine Berechtigung zum Anstossen der Freigabe."}
 
@@ -310,12 +324,18 @@ def revoke_media_release(media_id: str, user_id: str) -> dict[str, Any]:
     }
 
 
+def _chunked(items: list[Any] | set[Any], size: int = 1000) -> list[list[Any]]:
+    seq = list(items)
+    return [seq[i : i + size] for i in range(0, len(seq), size)]
+
+
 def search_media_library(
     user_id: str | None,
     *,
     query: str = "",
     media_type: str = "all",
     channel: str = "all",
+    approval_status: str = "all",
     page: int = 1,
     page_size: int = 12,
 ) -> dict[str, Any]:
@@ -323,6 +343,13 @@ def search_media_library(
     Paginierte Metadaten-Suche in der Mediathek (ohne `AssetModel.data` zu laden).
     Gibt niemals Titel oder Links privater Quellartikel an unberechtigte Benutzer aus.
     """
+    uid = normalize_user_id(user_id)
+    is_privileged = bool(
+        uid
+        and not is_technical_session_user(uid)
+        and is_user_active(uid)
+        and (can_publish(uid) or is_global_admin(uid))
+    )
     accessible_aids = get_accessible_article_ids(user_id)
     page_num = max(1, int(page or 1))
     limit = max(1, min(50, int(page_size or 12)))
@@ -333,13 +360,19 @@ def search_media_library(
             stmt = stmt.where(MediaEntryModel.media_type == media_type)
         if channel in VALID_CHANNELS:
             stmt = stmt.where(MediaEntryModel.usage_channel == channel)
+        if approval_status in ("private", "pending", "approved", "revoked"):
+            stmt = stmt.where(MediaEntryModel.approval_status == approval_status)
         if query and query.strip():
             q = f"%{query.strip()}%"
             # Sichtbare / publizierte Artikel, deren Titel, Kategorie oder Datum zur Suche passen
             matching_art_ids = [
                 a.id
-                for a in session.scalars(
-                    select(ArticleModel).where(
+                for a in session.execute(
+                    select(
+                        ArticleModel.id,
+                        ArticleModel.status,
+                        ArticleModel.live_snapshot_id,
+                    ).where(
                         or_(
                             ArticleModel.title.ilike(q),
                             ArticleModel.category.ilike(q),
@@ -351,14 +384,15 @@ def search_media_library(
             ]
             matching_media_ids: set[str] = set()
             if matching_art_ids:
-                for u_mid in session.scalars(
-                    select(MediaUsageModel.media_id).where(MediaUsageModel.article_id.in_(matching_art_ids))
-                ).all():
-                    matching_media_ids.add(u_mid)
-                for o_mid in session.scalars(
-                    select(MediaEntryModel.id).where(MediaEntryModel.origin_article_id.in_(matching_art_ids))
-                ).all():
-                    matching_media_ids.add(o_mid)
+                for chunk in _chunked(matching_art_ids, 1000):
+                    for u_mid in session.scalars(
+                        select(MediaUsageModel.media_id).where(MediaUsageModel.article_id.in_(chunk))
+                    ).all():
+                        matching_media_ids.add(u_mid)
+                    for o_mid in session.scalars(
+                        select(MediaEntryModel.id).where(MediaEntryModel.origin_article_id.in_(chunk))
+                    ).all():
+                        matching_media_ids.add(o_mid)
 
             conds = [
                 MediaEntryModel.title.ilike(q),
@@ -366,7 +400,8 @@ def search_media_library(
                 MediaEntryModel.source_text.ilike(q),
             ]
             if matching_media_ids:
-                conds.append(MediaEntryModel.id.in_(list(matching_media_ids)))
+                for mid_chunk in _chunked(matching_media_ids, 1000):
+                    conds.append(MediaEntryModel.id.in_(mid_chunk))
             stmt = stmt.where(or_(*conds))
 
         all_entries = session.scalars(stmt).all()
@@ -374,7 +409,11 @@ def search_media_library(
         for e in all_entries:
             if e.approval_status == "approved":
                 visible_entries.append(e)
+            elif is_privileged and e.approval_status in ("pending", "revoked"):
+                visible_entries.append(e)
             elif e.origin_article_id and e.origin_article_id in accessible_aids:
+                visible_entries.append(e)
+            elif not e.origin_article_id and uid and normalize_user_id(getattr(e, "created_by", None)) == uid:
                 visible_entries.append(e)
 
         total = len(visible_entries)
@@ -384,20 +423,27 @@ def search_media_library(
 
         latest_ver_by_mid: dict[str, MediaVersionModel] = {}
         usages_by_mid: dict[str, list[str]] = {}
-        articles_by_id: dict[str, ArticleModel] = {}
+        articles_by_id: dict[str, Any] = {}
         if mids:
-            ver_rows = session.scalars(
-                select(MediaVersionModel)
-                .where(MediaVersionModel.media_id.in_(mids))
-                .order_by(desc(MediaVersionModel.version))
-            ).all()
+            ver_rows = []
+            usage_rows = []
+            for mid_chunk in _chunked(mids, 1000):
+                ver_rows.extend(
+                    session.scalars(
+                        select(MediaVersionModel)
+                        .where(MediaVersionModel.media_id.in_(mid_chunk))
+                        .order_by(desc(MediaVersionModel.version))
+                    ).all()
+                )
+                usage_rows.extend(
+                    session.scalars(
+                        select(MediaUsageModel).where(MediaUsageModel.media_id.in_(mid_chunk))
+                    ).all()
+                )
             for vr in ver_rows:
                 if vr.media_id not in latest_ver_by_mid:
                     latest_ver_by_mid[vr.media_id] = vr
 
-            usage_rows = session.scalars(
-                select(MediaUsageModel).where(MediaUsageModel.media_id.in_(mids))
-            ).all()
             art_ids_to_load: set[str] = set()
             for ur in usage_rows:
                 usages_by_mid.setdefault(ur.media_id, []).append(ur.article_id)
@@ -406,10 +452,18 @@ def search_media_library(
                 if e.origin_article_id:
                     art_ids_to_load.add(e.origin_article_id)
             if art_ids_to_load:
-                for art in session.scalars(
-                    select(ArticleModel).where(ArticleModel.id.in_(list(art_ids_to_load)))
-                ).all():
-                    articles_by_id[art.id] = art
+                for aid_chunk in _chunked(art_ids_to_load, 1000):
+                    for art in session.execute(
+                        select(
+                            ArticleModel.id,
+                            ArticleModel.title,
+                            ArticleModel.category,
+                            ArticleModel.publication_date,
+                            ArticleModel.status,
+                            ArticleModel.live_snapshot_id,
+                        ).where(ArticleModel.id.in_(aid_chunk))
+                    ).all():
+                        articles_by_id[art.id] = art
 
         items: list[dict[str, Any]] = []
         for e in page_entries:
@@ -516,10 +570,14 @@ def sync_article_media_usages(doc: ArticleDocument) -> None:
 
         seen_pairs: set[tuple[str, str]] = set()
         if asset_refs:
-            aids = [aid for aid, _ in asset_refs]
-            ver_rows = session.scalars(
-                select(MediaVersionModel).where(MediaVersionModel.asset_id.in_(aids))
-            ).all()
+            aids = list({aid for aid, _ in asset_refs})
+            ver_rows = []
+            for aid_chunk in _chunked(aids, 1000):
+                ver_rows.extend(
+                    session.scalars(
+                        select(MediaVersionModel).where(MediaVersionModel.asset_id.in_(aid_chunk))
+                    ).all()
+                )
             ver_by_asset = {v.asset_id: v for v in ver_rows}
 
             for aid, bid in asset_refs:
@@ -539,13 +597,14 @@ def sync_article_media_usages(doc: ArticleDocument) -> None:
         if media_refs:
             mids = list({mid for mid, _ in media_refs})
             latest_ver_by_mid: dict[str, MediaVersionModel] = {}
-            for vr in session.scalars(
-                select(MediaVersionModel)
-                .where(MediaVersionModel.media_id.in_(mids))
-                .order_by(desc(MediaVersionModel.version))
-            ).all():
-                if vr.media_id not in latest_ver_by_mid:
-                    latest_ver_by_mid[vr.media_id] = vr
+            for mid_chunk in _chunked(mids, 1000):
+                for vr in session.scalars(
+                    select(MediaVersionModel)
+                    .where(MediaVersionModel.media_id.in_(mid_chunk))
+                    .order_by(desc(MediaVersionModel.version))
+                ).all():
+                    if vr.media_id not in latest_ver_by_mid:
+                        latest_ver_by_mid[vr.media_id] = vr
 
             for mid, bid in media_refs:
                 if (mid, bid) in seen_pairs:
@@ -578,14 +637,16 @@ def validate_article_media_for_channel(
     aids: list[str] = []
     media_ids: set[str] = set()
     for blk in doc.blocks:
+        if not isinstance(blk, dict):
+            continue
         btype = blk.get("type")
-        if btype == "figure" and blk.get("asset_id"):
+        if btype in ("figure", "map", "db_chart", "custom_chart") and blk.get("asset_id"):
             aids.append(str(blk["asset_id"]).strip())
         elif btype == "media_text":
             media = blk.get("media")
             if isinstance(media, dict) and media.get("asset_id"):
                 aids.append(str(media["asset_id"]).strip())
-        for ref_key in ("shared_media_id", "source_media_id"):
+        for ref_key in ("shared_media_id", "source_media_id", "media_id"):
             ref_mid = str(blk.get(ref_key) or "").strip()
             if ref_mid:
                 media_ids.add(ref_mid)
@@ -595,19 +656,20 @@ def validate_article_media_for_channel(
 
     errors: list[str] = []
     with get_db_session() as session:
-        ver_rows = (
-            session.scalars(select(MediaVersionModel).where(MediaVersionModel.asset_id.in_(aids))).all()
-            if aids
-            else []
-        )
+        ver_rows = []
+        if aids:
+            for aid_chunk in _chunked(list(set(aids)), 1000):
+                ver_rows.extend(
+                    session.scalars(select(MediaVersionModel).where(MediaVersionModel.asset_id.in_(aid_chunk))).all()
+                )
         mids = {v.media_id for v in ver_rows} | media_ids
         if not mids:
             return {"valid": True, "errors": []}
 
-        entries = {
-            e.id: e
-            for e in session.scalars(select(MediaEntryModel).where(MediaEntryModel.id.in_(mids))).all()
-        }
+        entries: dict[str, MediaEntryModel] = {}
+        for mid_chunk in _chunked(mids, 1000):
+            for e in session.scalars(select(MediaEntryModel).where(MediaEntryModel.id.in_(mid_chunk))).all():
+                entries[e.id] = e
         seen_entry_ids: set[str] = set()
         for v in ver_rows:
             entry = entries.get(v.media_id)
@@ -770,7 +832,10 @@ def sync_block_to_media_library(
 
     share_mode = str(block.get("share_in_media_library") or "no").strip().lower()
     existing_mid = str(block.get("shared_media_id") or "").strip() or None
-    uid = normalize_user_id(user_id) or str(user_id or "system")
+    uid = normalize_user_id(user_id)
+    if not uid or is_technical_session_user(uid) or not is_user_active(uid):
+        return {"shared": False, "media_id": existing_mid, "error": "Keine Berechtigung zur Mediathek-Synchronisation."}
+    is_privileged = can_publish(uid) or is_global_admin(uid)
     now = _utc_now()
 
     def _can_modify_entry(entry: MediaEntryModel | None) -> bool:
@@ -788,10 +853,22 @@ def sync_block_to_media_library(
         if existing_mid:
             with get_db_session() as session:
                 entry = session.get(MediaEntryModel, existing_mid)
-                if _can_modify_entry(entry) and entry.approval_status == "approved":
+                if _can_modify_entry(entry) and entry.approval_status in ("approved", "pending"):
                     entry.approval_status = "private"
                     entry.updated_at = now
+                    record_audit_log(
+                        session,
+                        actor_user=uid,
+                        action="media_block_unshared",
+                        article_id=article_id,
+                        details={"media_id": existing_mid},
+                    )
         return {"shared": False, "media_id": existing_mid}
+
+    # Governance-Regel:
+    # - 'internal': für Editoren weiterhin direkt freigebbar
+    # - 'external': erfordert Publisher/Admin für direkte Freigabe, sonst 'pending'
+    target_status = "approved" if (share_mode == "internal" or is_privileged) else "pending"
 
     clean_block = _sanitize_shared_block(block)
     payload_bytes = json.dumps(clean_block, ensure_ascii=False, sort_keys=True).encode("utf-8")
@@ -807,13 +884,24 @@ def sync_block_to_media_library(
             entry = None
 
         if entry is not None:
+            if entry.approval_status == "revoked" and not is_privileged:
+                return {
+                    "shared": False,
+                    "media_id": entry.id,
+                    "error": "Widerrufener Mediathek-Eintrag kann nicht durch einen Editor reaktiviert werden.",
+                }
             entry.title = title
             entry.media_type = mtype
             entry.source_text = source_text
             entry.usage_channel = share_mode
-            entry.approval_status = "approved"
-            entry.approved_by = uid
-            entry.approved_at = now
+            entry.approval_status = target_status
+            if target_status == "approved":
+                entry.approved_by = uid
+                entry.approved_at = now
+            else:
+                entry.requested_by = uid
+                entry.approved_by = None
+                entry.approved_at = None
             entry.updated_at = now
 
             latest_ver = session.scalars(
@@ -825,11 +913,24 @@ def sync_block_to_media_library(
             if latest_asset is not None and latest_asset.data == payload_bytes:
                 if thumb and latest_ver is not None:
                     latest_ver.thumbnail_data_uri = thumb
+                record_audit_log(
+                    session,
+                    actor_user=uid,
+                    action="media_block_synced",
+                    article_id=article_id,
+                    details={
+                        "media_id": entry.id,
+                        "version": latest_ver.version if latest_ver else 1,
+                        "usage_channel": share_mode,
+                        "approval_status": target_status,
+                    },
+                )
                 return {
                     "shared": True,
                     "media_id": entry.id,
                     "version": latest_ver.version if latest_ver else 1,
                     "usage_channel": share_mode,
+                    "approval_status": target_status,
                 }
 
             next_ver = (int(latest_ver.version) + 1) if latest_ver else 1
@@ -852,11 +953,24 @@ def sync_block_to_media_library(
                     created_by=uid,
                 )
             )
+            record_audit_log(
+                session,
+                actor_user=uid,
+                action="media_block_synced",
+                article_id=article_id,
+                details={
+                    "media_id": entry.id,
+                    "version": next_ver,
+                    "usage_channel": share_mode,
+                    "approval_status": target_status,
+                },
+            )
             return {
                 "shared": True,
                 "media_id": entry.id,
                 "version": next_ver,
                 "usage_channel": share_mode,
+                "approval_status": target_status,
             }
 
         media_id = f"media_{uuid.uuid4().hex[:12]}"
@@ -879,11 +993,12 @@ def sync_block_to_media_library(
                 source_text=source_text,
                 data_as_of="",
                 origin_article_id=article_id,
-                approval_status="approved",
+                approval_status=target_status,
                 usage_channel=share_mode,
                 created_by=uid,
-                approved_by=uid,
-                approved_at=now,
+                requested_by=uid if target_status == "pending" else None,
+                approved_by=uid if target_status == "approved" else None,
+                approved_at=now if target_status == "approved" else None,
             )
         )
         session.add(
@@ -895,11 +1010,24 @@ def sync_block_to_media_library(
                 created_by=uid,
             )
         )
+        record_audit_log(
+            session,
+            actor_user=uid,
+            action="media_block_synced",
+            article_id=article_id,
+            details={
+                "media_id": media_id,
+                "version": 1,
+                "usage_channel": share_mode,
+                "approval_status": target_status,
+            },
+        )
         return {
             "shared": True,
             "media_id": media_id,
             "version": 1,
             "usage_channel": share_mode,
+            "approval_status": target_status,
         }
 
 
@@ -938,19 +1066,29 @@ def clone_shared_block_for_insert(
     """
     if not asset_id:
         return None
+    uid = normalize_user_id(user_id)
+    if not uid or is_technical_session_user(uid) or not is_user_active(uid):
+        return None
     with get_db_session() as session:
         ver = session.scalars(
             select(MediaVersionModel).where(MediaVersionModel.asset_id == asset_id)
         ).first()
-        if ver is not None:
-            entry = session.get(MediaEntryModel, ver.media_id)
-            if entry is not None:
-                if entry.approval_status == "revoked":
+        if ver is None:
+            return None
+        entry = session.get(MediaEntryModel, ver.media_id)
+        if entry is None or entry.approval_status == "revoked":
+            return None
+        if entry.approval_status != "approved":
+            if entry.origin_article_id:
+                accessible = get_accessible_article_ids(uid)
+                if entry.origin_article_id not in accessible:
                     return None
-                if entry.approval_status != "approved":
-                    accessible = get_accessible_article_ids(user_id)
-                    if not (entry.origin_article_id and entry.origin_article_id in accessible):
-                        return None
+            elif not (
+                is_global_admin(uid)
+                or can_publish(uid)
+                or normalize_user_id(entry.created_by) == uid
+            ):
+                return None
         asset = session.get(AssetModel, asset_id)
         if asset is None or not asset.data:
             return None
@@ -974,15 +1112,28 @@ def clone_shared_block_for_insert(
         blk.pop("anchor_to", None)
         blk.pop("shared_media_id", None)
         blk["share_in_media_library"] = "no"
-        if ver is not None:
-            blk["source_media_id"] = ver.media_id
+        blk["source_media_id"] = ver.media_id
 
         assets_map: dict[str, str] = {}
 
         def _clone_ref_asset(ref_aid: str) -> str:
             ref = session.get(AssetModel, ref_aid)
             if ref is None or not ref.data:
-                return ref_aid
+                return ""
+            # Herkunft prüfen: nur Asset des Quellartikels, freigegebene Mediathek-Version oder eigenes lesbares Asset
+            ref_allowed = bool(entry.origin_article_id and ref.article_id == entry.origin_article_id)
+            if not ref_allowed:
+                ref_ver = session.scalars(
+                    select(MediaVersionModel).where(MediaVersionModel.asset_id == ref_aid)
+                ).first()
+                if ref_ver is not None:
+                    ref_entry = session.get(MediaEntryModel, ref_ver.media_id)
+                    if ref_entry is not None and ref_entry.approval_status == "approved":
+                        ref_allowed = True
+            if not ref_allowed and ref.article_id:
+                ref_allowed = check_article_permission(ref.article_id, uid, "read")
+            if not ref_allowed:
+                return ""
             cloned_aid = f"asset_{uuid.uuid4().hex[:12]}"
             session.add(
                 AssetModel(

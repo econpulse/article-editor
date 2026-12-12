@@ -1238,7 +1238,7 @@
               {% set key = r_idx ~ ':' ~ c_idx %}
               {% if key not in merge_ns.skip %}
                 {% set orig = merge_ns.origins.get(key) %}
-                <td style="text-align: {{ col.align }};"{% if orig and orig.rowspan > 1 %} rowspan="{{ orig.rowspan }}"{% endif %}{% if orig and orig.colspan > 1 %} colspan="{{ orig.colspan }}"{% endif %}>{{ row.get(col.field, "") }}</td>
+                <td style="text-align: {{ col.align }};"{% if orig and orig.rowspan > 1 %} rowspan="{{ orig.rowspan }}"{% endif %}{% if orig and orig.colspan > 1 %} colspan="{{ orig.colspan }}"{% endif %}>{{ row.get(col.field, "") | safe }}</td>
               {% endif %}
               {% endfor %}
             </tr>
@@ -1456,7 +1456,7 @@
               {% set item_url = (item.url or '')|trim %}
               {% set p_date = item.formatted_date or item.date %}
               {% set p_title = (item.clean_title or item.title or '')|trim %}
-              {% set is_safe_url = item_url and (item_url.startswith('http://') or item_url.startswith('https://') or item_url.startswith('mailto:') or item_url.startswith('/')) %}
+              {% set is_safe_url = item_url and (item_url.startswith('http://') or item_url.startswith('https://') or item_url.startswith('mailto:') or (item_url.startswith('/') and not item_url.startswith('//'))) %}
               {% if is_safe_url %}
                 <a href="{{ item_url }}" target="_blank" rel="noopener noreferrer" class="pub-item-link" title="{{ p_title }}">
                   <span class="pub-title-quote">"{{ p_title }}"</span>{% if p_date %} vom <span class="pub-date-text">{{ p_date }}</span>{% endif %}

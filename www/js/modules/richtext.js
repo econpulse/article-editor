@@ -15,9 +15,8 @@
 
     const scanHtml = (htmlStr) => {
       if (!htmlStr || htmlStr.indexOf("glossary-term") === -1) return;
-      const tmp = document.createElement("div");
-      tmp.innerHTML = htmlStr;
-      tmp.querySelectorAll(".glossary-term").forEach(el => {
+      const doc = new DOMParser().parseFromString(String(htmlStr), "text/html");
+      doc.body.querySelectorAll(".glossary-term").forEach(el => {
         const term = el.textContent.trim();
         const tip = el.getAttribute("data-tooltip") || "";
         if (term && tip && !termsMap.has(term)) {
@@ -44,8 +43,18 @@
   }
 
   let _glossaryPreviewTimer = null;
+  const _pendingRichTextFlushes = new Set();
+
+  function flushPendingRichText() {
+    Array.from(_pendingRichTextFlushes).forEach(function (fn) {
+      try {
+        fn();
+      } catch (_) {}
+    });
+  }
 
   function updateGlossaryBlockPreviews() {
+    if (!state.article) return;
     const boxes = document.querySelectorAll(".glossary-auto-detected-box");
     if (!boxes || boxes.length === 0) return;
     const autoTerms = scanArticleGlossaryTerms();
@@ -313,7 +322,7 @@
       const textNode = document.createTextNode(targetEl.textContent);
       targetEl.parentNode.replaceChild(textNode, targetEl);
       closeActivePopover();
-      onChange(editable.innerHTML);
+      onChange(sanitizeRichTextHtml(editable.innerHTML));
       markDirty();
       updateGlossaryBlockPreviews();
     });
@@ -326,7 +335,7 @@
       targetEl.textContent = termInp.value.trim() || targetEl.textContent;
       targetEl.setAttribute("data-tooltip", tipInp.value.trim());
       closeActivePopover();
-      onChange(editable.innerHTML);
+      onChange(sanitizeRichTextHtml(editable.innerHTML));
       markDirty();
       updateGlossaryBlockPreviews();
     });
@@ -416,7 +425,7 @@
         const textNode = document.createTextNode(anchorEl.textContent);
         anchorEl.parentNode.replaceChild(textNode, anchorEl);
         closeActivePopover();
-        onChange(editable.innerHTML);
+        onChange(sanitizeRichTextHtml(editable.innerHTML));
         markDirty();
       });
       actions.appendChild(removeBtn);
@@ -472,7 +481,7 @@
           editable.appendChild(a);
         }
       }
-      onChange(editable.innerHTML);
+      onChange(sanitizeRichTextHtml(editable.innerHTML));
       markDirty();
     };
 
@@ -577,7 +586,7 @@
     removeBtn.addEventListener("click", function () {
       targetEl.parentNode.removeChild(targetEl);
       closeActivePopover();
-      onChange(editable.innerHTML);
+      onChange(sanitizeRichTextHtml(editable.innerHTML));
       markDirty();
     });
 
@@ -588,7 +597,7 @@
     saveBtn.addEventListener("click", function () {
       targetEl.textContent = fnInp.value.trim();
       closeActivePopover();
-      onChange(editable.innerHTML);
+      onChange(sanitizeRichTextHtml(editable.innerHTML));
       markDirty();
     });
 
@@ -762,7 +771,7 @@
         e.preventDefault();
         editable.focus();
         document.execCommand(c.cmd, false, null);
-        onChange(editable.innerHTML);
+        onChange(sanitizeRichTextHtml(editable.innerHTML));
       });
       btnGroup.appendChild(btn);
     });
@@ -778,6 +787,7 @@
       const sel = window.getSelection();
       if (!sel || sel.rangeCount === 0) return;
       const range = sel.getRangeAt(0);
+      if (!editable.contains(range.commonAncestorContainer)) return;
       const selText = range.toString().trim();
       const tip = prompt("Begriffserklärung für Tooltip & Glossar-Verzeichnis eingeben:", "");
       if (!tip) return;
@@ -787,7 +797,7 @@
       span.textContent = selText || "Begriff";
       range.deleteContents();
       range.insertNode(span);
-      onChange(editable.innerHTML);
+      onChange(sanitizeRichTextHtml(editable.innerHTML));
       markDirty();
       updateGlossaryBlockPreviews();
     });
@@ -804,13 +814,14 @@
       const sel = window.getSelection();
       if (!sel || sel.rangeCount === 0) return;
       const range = sel.getRangeAt(0);
+      if (!editable.contains(range.commonAncestorContainer)) return;
       const fnText = prompt("Fussnotentext für Seitenende eingeben:", "");
       if (!fnText) return;
       const fnTag = document.createElement("footnote");
       fnTag.textContent = fnText;
       range.collapse(false);
       range.insertNode(fnTag);
-      onChange(editable.innerHTML);
+      onChange(sanitizeRichTextHtml(editable.innerHTML));
       markDirty();
     });
     btnGroup.appendChild(fnBtn);
@@ -859,12 +870,29 @@
       toolbar.appendChild(extraRightEl);
     }
 
-    editable.addEventListener("input", function () {
+    let inputSyncTimer = null;
+    function flushInputSync() {
+      if (inputSyncTimer) {
+        clearTimeout(inputSyncTimer);
+        inputSyncTimer = null;
+      }
+      _pendingRichTextFlushes.delete(flushInputSync);
       onChange(sanitizeRichTextHtml(editable.innerHTML));
       scheduleGlossaryBlockPreviewsUpdate();
+    }
+
+    editable.addEventListener("input", function () {
+      _pendingRichTextFlushes.add(flushInputSync);
+      if (inputSyncTimer) clearTimeout(inputSyncTimer);
+      inputSyncTimer = setTimeout(flushInputSync, 120);
     });
 
     editable.addEventListener("blur", function () {
+      if (inputSyncTimer) {
+        clearTimeout(inputSyncTimer);
+        inputSyncTimer = null;
+      }
+      _pendingRichTextFlushes.delete(flushInputSync);
       onChange(sanitizeRichTextHtml(editable.innerHTML));
     });
 
@@ -898,6 +926,11 @@
       const rawText = (e.clipboardData || window.clipboardData).getData("text/plain");
       const text = cleanPdfPastedText(rawText);
       document.execCommand("insertText", false, text);
+      if (inputSyncTimer) {
+        clearTimeout(inputSyncTimer);
+        inputSyncTimer = null;
+      }
+      _pendingRichTextFlushes.delete(flushInputSync);
       onChange(sanitizeRichTextHtml(editable.innerHTML));
       updateGlossaryBlockPreviews();
     });
@@ -1312,18 +1345,426 @@
     }
   });
 
+  function buildFootnotesBlockBody(container, blk) {
+    if (!blk.title) blk.title = "Anmerkungen & Quellen";
+    if (!Array.isArray(blk.items)) blk.items = [];
+
+    const topGrid = document.createElement("div");
+    topGrid.style.display = "grid";
+    topGrid.style.gridTemplateColumns = "1fr 180px";
+    topGrid.style.gap = "10px";
+    topGrid.style.marginBottom = "8px";
+
+    const titleWrap = document.createElement("div");
+    const titleLbl = document.createElement("label");
+    titleLbl.className = "field-label";
+    titleLbl.textContent = "Titel des Fussnoten- / Endnotenkastens";
+    const titleInp = document.createElement("input");
+    titleInp.type = "text";
+    titleInp.className = "cms-input font-medium";
+    titleInp.value = blk.title || "";
+    titleInp.addEventListener("input", function () {
+      blk.title = titleInp.value;
+      markDirty();
+    });
+    titleWrap.appendChild(titleLbl);
+    titleWrap.appendChild(titleInp);
+
+    const layoutWrap = document.createElement("div");
+    const layoutLbl = document.createElement("label");
+    layoutLbl.className = "field-label";
+    layoutLbl.textContent = "Satz-Breite im PDF";
+    const layoutSel = createSimpleLayoutSelect(blk);
+    layoutWrap.appendChild(layoutLbl);
+    layoutWrap.appendChild(layoutSel);
+
+    topGrid.appendChild(titleWrap);
+    topGrid.appendChild(layoutWrap);
+    container.appendChild(topGrid);
+
+    const itemsList = document.createElement("div");
+    itemsList.className = "footnotes-items-list";
+
+    function renderItems() {
+      itemsList.innerHTML = "";
+      blk.items.forEach(function (item, idx) {
+        const row = document.createElement("div");
+        row.className = "footnote-row-item";
+
+        const numInp = document.createElement("input");
+        numInp.type = "text";
+        numInp.className = "cms-input font-medium";
+        numInp.style.textAlign = "center";
+        numInp.placeholder = String(idx + 1);
+        numInp.value = item.num || String(idx + 1);
+        numInp.addEventListener("input", function () {
+          item.num = numInp.value;
+          markDirty();
+        });
+
+        const txtInp = document.createElement("input");
+        txtInp.type = "text";
+        txtInp.className = "cms-input";
+        txtInp.placeholder = "Quellenangabe, Datenstand oder methodischer Hinweis …";
+        txtInp.value = item.text || "";
+        txtInp.addEventListener("input", function () {
+          item.text = txtInp.value;
+          markDirty();
+        });
+
+        const delBtn = document.createElement("button");
+        delBtn.type = "button";
+        delBtn.className = "btn-icon-only danger";
+        delBtn.title = "Eintrag entfernen";
+        delBtn.textContent = "✕";
+        delBtn.addEventListener("click", function () {
+          blk.items.splice(idx, 1);
+          renderItems();
+          markDirty();
+        });
+
+        row.appendChild(numInp);
+        row.appendChild(txtInp);
+        row.appendChild(delBtn);
+        itemsList.appendChild(row);
+      });
+    }
+
+    renderItems();
+    container.appendChild(itemsList);
+
+    const addBtn = document.createElement("button");
+    addBtn.type = "button";
+    addBtn.className = "btn-lukb btn-lukb-ghost btn-lukb-sm";
+    addBtn.style.marginTop = "8px";
+    addBtn.textContent = "+ Fussnoten-Eintrag hinzufügen";
+    addBtn.addEventListener("click", function () {
+      const nextNum = String(blk.items.length + 1);
+      blk.items.push({ num: nextNum, text: "" });
+      renderItems();
+      markDirty();
+    });
+    container.appendChild(addBtn);
+  }
+
+  function buildPublicationsBlockBody(container, blk) {
+    if (!Array.isArray(blk.items)) {
+      blk.items = [];
+    }
+
+    const topGrid = document.createElement("div");
+    topGrid.style.display = "grid";
+    topGrid.style.gridTemplateColumns = "1fr 190px";
+    topGrid.style.gap = "10px";
+    topGrid.style.marginBottom = "10px";
+
+    const titleWrap = document.createElement("div");
+    const titleLbl = document.createElement("label");
+    titleLbl.className = "field-label";
+    titleLbl.textContent = "Block-Titel";
+    const titleInp = document.createElement("input");
+    titleInp.type = "text";
+    titleInp.className = "cms-input font-medium";
+    titleInp.value = blk.title || "Weitere Publikationen";
+    titleInp.addEventListener("input", function () {
+      blk.title = titleInp.value;
+      markDirty();
+    });
+    titleWrap.appendChild(titleLbl);
+    titleWrap.appendChild(titleInp);
+
+    const layoutWrap = document.createElement("div");
+    const layoutLbl = document.createElement("label");
+    layoutLbl.className = "field-label";
+    layoutLbl.textContent = "Satz-Breite im PDF";
+    const layoutSel = createSimpleLayoutSelect(blk);
+    layoutWrap.appendChild(layoutLbl);
+    layoutWrap.appendChild(layoutSel);
+
+    topGrid.appendChild(titleWrap);
+    topGrid.appendChild(layoutWrap);
+    container.appendChild(topGrid);
+
+    const listWrap = document.createElement("div");
+    listWrap.className = "publications-editor-container";
+
+    const listHeader = document.createElement("div");
+    listHeader.style.display = "flex";
+    listHeader.style.justifyContent = "space-between";
+    listHeader.style.alignItems = "center";
+    listHeader.style.marginBottom = "8px";
+
+    const listLbl = document.createElement("label");
+    listLbl.className = "field-label";
+    listLbl.style.margin = "0";
+    listLbl.textContent = "Ausgewählte Publikationen (Checkbox zum Ein-/Ausblenden):";
+
+    const refreshBtn = document.createElement("button");
+    refreshBtn.type = "button";
+    refreshBtn.className = "btn-lukb btn-lukb-ghost btn-lukb-sm";
+    refreshBtn.title = "Lädt die 5 neuesten Publikationen aus dem System";
+    refreshBtn.textContent = "🔄 Neueste 5 laden";
+    refreshBtn.addEventListener("click", function () {
+      blk.items = E.getLatestPublishedItemsForBlock(5);
+      renderItems();
+      markDirty();
+    });
+
+    listHeader.appendChild(listLbl);
+    listHeader.appendChild(refreshBtn);
+    listWrap.appendChild(listHeader);
+
+    const itemsContainer = document.createElement("div");
+    itemsContainer.className = "publications-items-list";
+
+    function renderItems() {
+      itemsContainer.innerHTML = "";
+      if (!blk.items || blk.items.length === 0) {
+        const emptyMsg = document.createElement("div");
+        emptyMsg.style.fontSize = "12px";
+        emptyMsg.style.color = "#64748B";
+        emptyMsg.style.padding = "10px";
+        emptyMsg.style.textAlign = "center";
+        emptyMsg.style.background = "#F8FAFC";
+        emptyMsg.style.borderRadius = "4px";
+        emptyMsg.textContent = "Keine Publikationen ausgewählt. Wählen Sie unten eine Publikation aus.";
+        itemsContainer.appendChild(emptyMsg);
+        updateDropdown();
+        return;
+      }
+
+      blk.items.forEach(function (item, idx) {
+        const row = document.createElement("div");
+        row.className = "publication-editor-row";
+        if (item.enabled === false) {
+          row.classList.add("disabled-pub");
+        }
+
+        const check = document.createElement("input");
+        check.type = "checkbox";
+        check.checked = item.enabled !== false;
+        check.title = check.checked ? "Aktiv (wird im Dokument angezeigt)" : "Deaktiviert (abgewählt)";
+        check.addEventListener("change", function () {
+          item.enabled = check.checked;
+          if (item.enabled) {
+            row.classList.remove("disabled-pub");
+          } else {
+            row.classList.add("disabled-pub");
+          }
+          markDirty();
+        });
+
+        const content = document.createElement("div");
+        content.className = "pub-content-col";
+
+        const titleInput = document.createElement("input");
+        titleInput.type = "text";
+        titleInput.className = "cms-input font-medium";
+        titleInput.style.fontSize = "13px";
+        titleInput.style.padding = "4px 8px";
+        titleInput.value = item.title || "";
+        titleInput.placeholder = "Titel der Publikation";
+        titleInput.addEventListener("input", function () {
+          item.title = titleInput.value;
+          markDirty();
+        });
+
+        const metaRow = document.createElement("div");
+        metaRow.style.display = "grid";
+        metaRow.style.gridTemplateColumns = "130px 1fr auto";
+        metaRow.style.gap = "8px";
+        metaRow.style.alignItems = "center";
+        metaRow.style.marginTop = "4px";
+
+        const dateInput = document.createElement("input");
+        dateInput.type = "text";
+        dateInput.className = "cms-input";
+        dateInput.style.fontSize = "11.5px";
+        dateInput.style.padding = "3px 6px";
+        dateInput.placeholder = "Datum (JJJJ-MM-TT)";
+        dateInput.title = "Publikationsdatum (Format: 9. November 2026)";
+        dateInput.value = item.date || "";
+        dateInput.addEventListener("input", function () {
+          item.date = dateInput.value;
+          markDirty();
+        });
+
+        const urlInput = document.createElement("input");
+        urlInput.type = "url";
+        urlInput.className = "cms-input";
+        urlInput.style.fontSize = "11.5px";
+        urlInput.style.padding = "3px 6px";
+        urlInput.placeholder = "URL / Querverweis zum Dokument (optional)";
+        urlInput.title = "Optionale URL: Öffnet in neuem Tab und zeigt im Layout ein kleines Symbol an";
+        urlInput.value = item.url || "";
+        const isSafeUrl = (u) => !!(u && E.isSafeHref && E.isSafeHref(u));
+        urlInput.addEventListener("input", function () {
+          item.url = urlInput.value.trim();
+          const safe = isSafeUrl(item.url);
+          testLinkBtn.style.display = safe ? "inline-flex" : "none";
+          testLinkBtn.href = safe ? item.url : "#";
+          markDirty();
+        });
+
+        const safeInitialUrl = isSafeUrl(item.url);
+        const testLinkBtn = document.createElement("a");
+        testLinkBtn.href = safeInitialUrl ? item.url : "#";
+        testLinkBtn.target = "_blank";
+        testLinkBtn.rel = "noopener noreferrer";
+        testLinkBtn.className = "btn-icon-only";
+        testLinkBtn.title = "URL in neuem Tab öffnen";
+        testLinkBtn.style.textDecoration = "none";
+        testLinkBtn.style.fontSize = "13px";
+        testLinkBtn.style.fontWeight = "bold";
+        testLinkBtn.style.color = "var(--lukb-blue)";
+        testLinkBtn.style.display = safeInitialUrl ? "inline-flex" : "none";
+        testLinkBtn.style.alignItems = "center";
+        testLinkBtn.style.justifyContent = "center";
+        testLinkBtn.innerHTML = "↗";
+
+        metaRow.appendChild(dateInput);
+        metaRow.appendChild(urlInput);
+        metaRow.appendChild(testLinkBtn);
+
+        content.appendChild(titleInput);
+        content.appendChild(metaRow);
+
+        const delBtn = document.createElement("button");
+        delBtn.type = "button";
+        delBtn.className = "btn-icon-only";
+        delBtn.style.color = "#B91C1C";
+        delBtn.title = "Publikation aus Liste entfernen";
+        delBtn.innerHTML = "🗑️";
+        delBtn.addEventListener("click", function () {
+          blk.items.splice(idx, 1);
+          renderItems();
+          markDirty();
+        });
+
+        row.appendChild(check);
+        row.appendChild(content);
+        row.appendChild(delBtn);
+        itemsContainer.appendChild(row);
+      });
+
+      updateDropdown();
+    }
+
+    listWrap.appendChild(itemsContainer);
+
+    const addSection = document.createElement("div");
+    addSection.className = "publications-add-section";
+    addSection.style.marginTop = "10px";
+    addSection.style.display = "flex";
+    addSection.style.gap = "8px";
+    addSection.style.alignItems = "center";
+
+    const select = document.createElement("select");
+    select.className = "cms-select";
+    select.style.flex = "1";
+    select.style.fontSize = "12.5px";
+
+    function updateDropdown() {
+      select.innerHTML = "";
+      const currentSelectedIds = new Set(
+        (blk.items || []).map(function (it) { return it.article_id; }).filter(Boolean)
+      );
+      const currentId = state.article ? state.article.id : "";
+      const available = (state.allArticles || []).filter(function (a) {
+        return a.id !== currentId && a.status === "published" && !currentSelectedIds.has(a.id);
+      });
+
+      if (available.length === 0) {
+        const opt = document.createElement("option");
+        opt.value = "";
+        opt.textContent = "Keine weiteren publizierten Artikel im System verfügbar";
+        select.appendChild(opt);
+        addBtn.disabled = true;
+        return;
+      }
+
+      addBtn.disabled = false;
+      const placeholder = document.createElement("option");
+      placeholder.value = "";
+      placeholder.textContent = "— Publizierte Publikation auswählen —";
+      select.appendChild(placeholder);
+
+      available.forEach(function (a) {
+        const opt = document.createElement("option");
+        opt.value = a.id;
+        const d = a.publication_date || (a.updated_at ? a.updated_at.split("T")[0] : "");
+        opt.textContent = (d ? "[" + d + "] " : "") + (a.title || "Ohne Titel");
+        select.appendChild(opt);
+      });
+    }
+
+    const addBtn = document.createElement("button");
+    addBtn.type = "button";
+    addBtn.className = "btn-lukb btn-lukb-ghost btn-lukb-sm";
+    addBtn.textContent = "+ Hinzufügen";
+    addBtn.addEventListener("click", function () {
+      const artId = select.value;
+      if (!artId) return;
+      const art = (state.allArticles || []).find(function (a) { return a.id === artId; });
+      if (art) {
+        blk.items.push({
+          article_id: art.id,
+          title: art.title || "Ohne Titel",
+          subtitle: art.subtitle || "",
+          date: art.publication_date || (art.updated_at ? art.updated_at.split("T")[0] : ""),
+          category: art.category || "",
+          url: art.url || "",
+          enabled: true,
+        });
+        renderItems();
+        markDirty();
+      }
+    });
+
+    const addManualBtn = document.createElement("button");
+    addManualBtn.type = "button";
+    addManualBtn.className = "btn-lukb btn-lukb-ghost btn-lukb-sm";
+    addManualBtn.title = "Einen freien Publikationseintrag manuell anlegen";
+    addManualBtn.textContent = "+ Manuell";
+    addManualBtn.addEventListener("click", function () {
+      blk.items.push({
+        article_id: "",
+        title: "Neue Publikation",
+        subtitle: "",
+        date: new Date().toISOString().split("T")[0],
+        category: "",
+        url: "",
+        enabled: true,
+      });
+      renderItems();
+      markDirty();
+    });
+
+    addSection.appendChild(select);
+    addSection.appendChild(addBtn);
+    addSection.appendChild(addManualBtn);
+
+    listWrap.appendChild(addSection);
+    container.appendChild(listWrap);
+
+    renderItems();
+  }
+
   Object.assign(E, {
     activePopover: activePopover,
     buildCalloutBlockBody: buildCalloutBlockBody,
     buildColbreakBlockBody: buildColbreakBlockBody,
     buildDividerBlockBody: buildDividerBlockBody,
+    buildFootnotesBlockBody: buildFootnotesBlockBody,
     buildGlossaryBlockBody: buildGlossaryBlockBody,
+    buildPublicationsBlockBody: buildPublicationsBlockBody,
     buildQuoteBlockBody: buildQuoteBlockBody,
     buildRichTextBlockBody: buildRichTextBlockBody,
     buildSpacerBlockBody: buildSpacerBlockBody,
     cleanPdfPastedText: cleanPdfPastedText,
     closeActivePopover: closeActivePopover,
     createRichTextWidget: createRichTextWidget,
+    flushPendingRichText: flushPendingRichText,
     openFootnotePopover: openFootnotePopover,
     openGlossaryTermPopover: openGlossaryTermPopover,
     openLinkPopover: openLinkPopover,

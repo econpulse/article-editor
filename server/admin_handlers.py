@@ -10,6 +10,13 @@ import logging
 from shiny import Inputs, Outputs, Session, reactive, render, ui
 
 from config import is_global_admin, normalize_user_id
+from server.admin_ui import (
+    build_admin_articles_table,
+    build_admin_publications_audit,
+    build_admin_users_table,
+    build_known_users_datalist,
+    format_user_label,
+)
 from database.permissions import (
     VALID_ARTICLE_ROLES,
     check_article_permission,
@@ -29,10 +36,19 @@ from server.collab import (
     broadcast_article_list_to_all,
     broadcast_suggestions_update,
     enforce_article_access_revoked,
+    revoke_all_sessions_for_user,
 )
-from server.state import SessionState, guard_async_effect, guard_async_ui, safe_notify, safe_session_send
+from server.state import (
+    SessionState,
+    guard_async_effect,
+    guard_async_ui,
+    is_state_active_authenticated,
+    safe_notify,
+    safe_session_send,
+)
 from services.publication_service import (
     approve_article_revision,
+    cancel_stuck_publication_job,
     get_admin_publication_overview,
     get_article_revision_for_review,
     list_publication_jobs,
@@ -60,31 +76,35 @@ def register_admin_handlers(
     """Registriert Handler für Artikel-Zuweisungen, Prüfaufträge und das Admin-Dashboard."""
 
     perm_refresh_tick = reactive.Value(0) if hasattr(reactive, "Value") else None
-    admin_refresh_tick = reactive.Value(0) if hasattr(reactive, "Value") else None
+    articles_refresh_tick = reactive.Value(0) if hasattr(reactive, "Value") else None
+    users_refresh_tick = reactive.Value(0) if hasattr(reactive, "Value") else None
+    audit_refresh_tick = reactive.Value(0) if hasattr(reactive, "Value") else None
 
     def _bump_perm_refresh() -> None:
         if perm_refresh_tick is not None:
             perm_refresh_tick.set(perm_refresh_tick.get() + 1)
 
-    def _bump_admin_refresh() -> None:
-        if admin_refresh_tick is not None:
-            admin_refresh_tick.set(admin_refresh_tick.get() + 1)
+    def _bump_admin_articles_refresh() -> None:
+        if articles_refresh_tick is not None:
+            articles_refresh_tick.set(articles_refresh_tick.get() + 1)
 
-    def _format_user_label(uid: str, display_name: str | None) -> str:
-        name = (display_name or "").strip()
-        if name and name.lower() != uid.lower():
-            return f"{name} ({uid})"
-        return uid
+    def _bump_admin_users_refresh() -> None:
+        if users_refresh_tick is not None:
+            users_refresh_tick.set(users_refresh_tick.get() + 1)
+
+    def _bump_admin_audit_refresh() -> None:
+        if audit_refresh_tick is not None:
+            audit_refresh_tick.set(audit_refresh_tick.get() + 1)
+
+    def _bump_admin_refresh() -> None:
+        _bump_admin_articles_refresh()
+        _bump_admin_users_refresh()
+        _bump_admin_audit_refresh()
+
+    _format_user_label = format_user_label
 
     def _build_known_users_datalist(users: list[dict], datalist_id: str = "lukb-known-users-datalist") -> ui.Tag:
-        opts = []
-        for u in users:
-            if not u.get("is_active", True):
-                continue
-            uid = u["user_id"]
-            label = _format_user_label(uid, u.get("display_name"))
-            opts.append(ui.tags.option(value=uid, label=label))
-        return ui.tags.datalist(*opts, id=datalist_id)
+        return build_known_users_datalist(users, datalist_id=datalist_id, ui_mod=ui)
 
     @guard_async_ui(logger, "Dokument-Berechtigungen")
     async def _render_doc_permissions_panel() -> ui.Tag:
@@ -513,7 +533,7 @@ def register_admin_handlers(
     @reactive.event(input.lukb_open_review_assignments)
     @guard_async_effect(logger, "Prüfaufträge öffnen", state)
     async def _on_open_review_assignments() -> None:
-        if not state.is_authenticated:
+        if not await is_state_active_authenticated(state):
             ui.notification_show("Bitte melden Sie sich mit Ihrem Connect-Konto an.", type="warning", duration=4)
             return
         await _show_review_assignments_modal()
@@ -522,7 +542,7 @@ def register_admin_handlers(
     @reactive.event(input.lukb_view_review_revision)
     @guard_async_effect(logger, "Prüfrevision anzeigen", state)
     async def _on_view_review_revision() -> None:
-        if not state.is_authenticated:
+        if not await is_state_active_authenticated(state):
             state.notify("Bitte melden Sie sich mit Ihrem Connect-Konto an.", type="warning", duration=4)
             return
         payload = input.lukb_view_review_revision()
@@ -641,7 +661,7 @@ def register_admin_handlers(
 
     @guard_async_ui(logger, "Admin-Artikeltabelle")
     async def _render_admin_articles_table() -> ui.Tag:
-        tick = admin_refresh_tick.get() if admin_refresh_tick is not None else 0
+        tick = articles_refresh_tick.get() if articles_refresh_tick is not None else 0
         if tick <= 0:
             return ui.span()
         if not await asyncio.to_thread(is_global_admin, state.current_user_id):
@@ -649,150 +669,22 @@ def register_admin_handlers(
 
         search_q, only_orphans = _read_admin_article_filters()
         articles = await asyncio.to_thread(list_admin_articles, search_q, only_orphans=only_orphans)
-
-        art_rows = []
-        for a in articles[:40]:
-            perm_badges = ", ".join(f"{p['user_id']} ({p['role']})" for p in a["permissions"]) or "⚠️ Verwaist (keine Zuordnung)"
-            art_rows.append(
-                ui.tags.tr(
-                    ui.tags.td(
-                        ui.div(a["title"], style="font-weight:600;color:#002855;"),
-                        ui.div(f"ID: {a['id']} · Status: {a['status']} · v{a['version']}", style="font-size:11.5px;color:#5A687C;"),
-                        style="padding:6px 8px;",
-                    ),
-                    ui.tags.td(perm_badges, style="padding:6px 8px;font-size:12px;"),
-                    ui.tags.td(
-                        ui.tags.button(
-                            "Verantwortung übernehmen / zuweisen",
-                            type="button",
-                            class_="btn-lukb btn-lukb-ghost btn-lukb-sm",
-                            onclick=f"Shiny.setInputValue('lukb_admin_select_article_for_assign', {json.dumps(a['id'])}, {{priority:'event'}});",
-                        ),
-                        style="padding:6px 8px;text-align:right;",
-                    ),
-                )
-            )
-        if not art_rows:
-            art_rows.append(ui.tags.tr(ui.tags.td("Keine passenden Artikel gefunden.", colspan="3", style="padding:10px;color:#5A687C;")))
-
-        return ui.div(
-            ui.tags.table(
-                ui.tags.thead(
-                    ui.tags.tr(
-                        ui.tags.th("Artikel", style="text-align:left;padding:6px 8px;border-bottom:1px solid #D6DEE8;"),
-                        ui.tags.th("Zugewiesene Benutzer", style="text-align:left;padding:6px 8px;border-bottom:1px solid #D6DEE8;"),
-                        ui.tags.th("Aktion", style="text-align:right;padding:6px 8px;border-bottom:1px solid #D6DEE8;"),
-                    )
-                ),
-                ui.tags.tbody(*art_rows),
-                style="width:100%;border-collapse:collapse;font-size:13px;",
-            ),
-            style="max-height:220px;overflow-y:auto;border:1px solid #D6DEE8;border-radius:6px;margin-bottom:12px;",
-        )
+        return build_admin_articles_table(articles, ui_mod=ui)
 
     @guard_async_ui(logger, "Admin-Benutzertabelle")
     async def _render_admin_users_table() -> ui.Tag:
-        tick = admin_refresh_tick.get() if admin_refresh_tick is not None else 0
+        tick = users_refresh_tick.get() if users_refresh_tick is not None else 0
         if tick <= 0:
             return ui.span()
         if not await asyncio.to_thread(is_global_admin, state.current_user_id):
             return ui.span()
 
         users = await asyncio.to_thread(list_known_users)
-        user_rows = []
-        for u in users:
-            uid = u["user_id"]
-            is_act = bool(u.get("is_active", True))
-            can_del = bool(u.get("can_delete", False))
-            alias_txt = u.get("display_name") or uid
-            status_badge = (
-                ui.span("Aktiv", style="color:#065F46;background:#D1FAE5;padding:2px 7px;border-radius:999px;font-size:11px;font-weight:600;")
-                if is_act
-                else ui.span("Deaktiviert", style="color:#991B1B;background:#FEE2E2;padding:2px 7px;border-radius:999px;font-size:11px;font-weight:600;")
-            )
-            toggle_btn = ui.tags.button(
-                "Deaktivieren" if is_act else "Reaktivieren",
-                type="button",
-                class_="btn-lukb btn-lukb-ghost btn-lukb-sm",
-                onclick=f"Shiny.setInputValue('lukb_admin_toggle_user_active', {{user_id: {json.dumps(uid)}, is_active: {'false' if is_act else 'true'}, ts: Date.now()}}, {{priority:'event'}});",
-            )
-            del_reason = (
-                "Konto endgültig löschen (nur möglich ohne zugewiesene/publizierte Artikel)"
-                if can_del
-                else (
-                    "Nicht löschbar: Benutzer hat noch publizierte Artikel auf dem Portal (bitte deaktivieren)"
-                    if u.get("active_published_count", 0) > 0
-                    else (
-                        "Nicht löschbar: Benutzer hat noch zugewiesene Artikel (bitte deaktivieren)"
-                        if u.get("assigned_article_count", 0) > 0
-                        else "System-/Env-Konto kann nicht gelöscht werden"
-                    )
-                )
-            )
-            del_btn = (
-                ui.tags.button(
-                    "Löschen",
-                    type="button",
-                    class_="btn-lukb btn-lukb-danger btn-lukb-sm",
-                    title=del_reason,
-                    onclick=f"Shiny.setInputValue('lukb_admin_delete_user', {{user_id: {json.dumps(uid)}, ts: Date.now()}}, {{priority:'event'}});",
-                )
-                if can_del
-                else ui.tags.button(
-                    "Löschen",
-                    type="button",
-                    disabled="disabled",
-                    class_="btn-lukb btn-lukb-ghost btn-lukb-sm",
-                    style="opacity:0.45;cursor:not-allowed;",
-                    title=del_reason,
-                )
-            )
-            user_rows.append(
-                ui.tags.tr(
-                    ui.tags.td(
-                        ui.tags.button(
-                            uid,
-                            type="button",
-                            title="Klicken, um Benutzer zum Bearbeiten zu laden",
-                            style="background:none;border:none;padding:0;color:#005A9C;font-weight:600;cursor:pointer;text-decoration:underline;text-align:left;",
-                            onclick=f"Shiny.setInputValue('lukb_admin_select_user_for_role', {{user_id: {json.dumps(uid)}, ts: Date.now()}}, {{priority:'event'}});",
-                        ),
-                        style="padding:5px 8px;",
-                    ),
-                    ui.tags.td(alias_txt, style="padding:5px 8px;"),
-                    ui.tags.td("Ja" if u["is_admin"] else "Nein", style="padding:5px 8px;"),
-                    ui.tags.td("Ja" if u["can_publish"] else "Nein", style="padding:5px 8px;"),
-                    ui.tags.td(status_badge, style="padding:5px 8px;"),
-                    ui.tags.td(u.get("source", ""), style="padding:5px 8px;color:#5A687C;font-size:12px;"),
-                    ui.tags.td(
-                        ui.div(toggle_btn, del_btn, style="display:flex;gap:6px;justify-content:flex-end;"),
-                        style="padding:5px 8px;text-align:right;",
-                    ),
-                )
-            )
-
-        return ui.div(
-            _build_known_users_datalist(users, "lukb-admin-users-datalist"),
-            ui.tags.table(
-                ui.tags.thead(
-                    ui.tags.tr(
-                        ui.tags.th("Benutzer", style="text-align:left;padding:5px 8px;border-bottom:1px solid #D6DEE8;"),
-                        ui.tags.th("Alias / Name", style="text-align:left;padding:5px 8px;border-bottom:1px solid #D6DEE8;"),
-                        ui.tags.th("Admin", style="text-align:left;padding:5px 8px;border-bottom:1px solid #D6DEE8;"),
-                        ui.tags.th("Publizieren", style="text-align:left;padding:5px 8px;border-bottom:1px solid #D6DEE8;"),
-                        ui.tags.th("Status", style="text-align:left;padding:5px 8px;border-bottom:1px solid #D6DEE8;"),
-                        ui.tags.th("Quelle", style="text-align:left;padding:5px 8px;border-bottom:1px solid #D6DEE8;"),
-                        ui.tags.th("Aktionen", style="text-align:right;padding:5px 8px;border-bottom:1px solid #D6DEE8;"),
-                    )
-                ),
-                ui.tags.tbody(*user_rows),
-                style="width:100%;border-collapse:collapse;font-size:12.5px;",
-            ),
-        )
+        return build_admin_users_table(users, ui_mod=ui)
 
     @guard_async_ui(logger, "Admin-Publikationsprotokoll")
     async def _render_admin_publications_audit() -> ui.Tag:
-        tick = admin_refresh_tick.get() if admin_refresh_tick is not None else 0
+        tick = audit_refresh_tick.get() if audit_refresh_tick is not None else 0
         if tick <= 0:
             return ui.span()
         if not await asyncio.to_thread(is_global_admin, state.current_user_id):
@@ -806,117 +698,7 @@ def register_admin_handlers(
             )
 
         audit_entries, pub_overview, pub_jobs = await asyncio.to_thread(_load_audit_and_pub)
-
-        audit_rows = []
-        for log in audit_entries:
-            audit_rows.append(
-                ui.tags.tr(
-                    ui.tags.td(log["created_at"], style="padding:5px 8px;font-size:12px;white-space:nowrap;"),
-                    ui.tags.td(log["actor_user"], style="padding:5px 8px;font-size:12px;font-weight:600;"),
-                    ui.tags.td(log["action"], style="padding:5px 8px;font-size:12px;"),
-                    ui.tags.td(log["target_user"] or "—", style="padding:5px 8px;font-size:12px;"),
-                    ui.tags.td(log["article_id"] or "—", style="padding:5px 8px;font-size:11.5px;color:#5A687C;"),
-                )
-            )
-        if not audit_rows:
-            audit_rows.append(ui.tags.tr(ui.tags.td("Noch keine Protokolleinträge.", colspan="5", style="padding:10px;color:#5A687C;")))
-
-        pub_rows = []
-        for po in pub_overview[:30]:
-            draft_badge = f"v{po['draft_version']} ({po['status']})" + (" · ⚠️ neuer Entwurf" if po["has_newer_draft"] else "")
-            rev_badge = f"Rev #{po['approved_revision_id']}" if po["approved_revision_id"] else "—"
-            live_badge = f"Snap #{po['live_snapshot_id']} (v{po['live_version']})" if po["live_snapshot_id"] else "Offline"
-            job_badge = f"#{po['latest_job_id']} {po['latest_job_action']} ({po['latest_job_status']})" if po["latest_job_id"] else "—"
-            pub_rows.append(
-                ui.tags.tr(
-                    ui.tags.td(po["title"], style="font-weight:600;padding:5px 8px;"),
-                    ui.tags.td(draft_badge, style="padding:5px 8px;font-size:12px;"),
-                    ui.tags.td(rev_badge, style="padding:5px 8px;font-size:12px;"),
-                    ui.tags.td(live_badge, style="padding:5px 8px;font-size:12px;"),
-                    ui.tags.td(job_badge, style="padding:5px 8px;font-size:12px;"),
-                )
-            )
-
-        job_rows = []
-        for jb in pub_jobs:
-            action_btn = ui.span("")
-            if jb["status"] in ("unknown", "deploying") and jb["connect_task_id"]:
-                action_btn = ui.tags.button(
-                    "Task prüfen",
-                    type="button",
-                    class_="btn-lukb btn-lukb-ghost btn-lukb-sm",
-                    onclick=f"Shiny.setInputValue('lukb_admin_poll_job', {jb['id']}, {{priority:'event'}});",
-                )
-            elif jb["status"] == "failed":
-                action_btn = ui.tags.button(
-                    "Wiederholen",
-                    type="button",
-                    class_="btn-lukb btn-lukb-primary btn-lukb-sm",
-                    onclick=f"Shiny.setInputValue('lukb_admin_retry_job', {jb['id']}, {{priority:'event'}});",
-                )
-            job_rows.append(
-                ui.tags.tr(
-                    ui.tags.td(f"#{jb['id']} (Versuch {jb['attempt']})", style="padding:5px 8px;font-size:12px;"),
-                    ui.tags.td(f"{jb['action']} · {jb['target_channel']}", style="padding:5px 8px;font-size:12px;"),
-                    ui.tags.td(jb["status"], style="padding:5px 8px;font-size:12px;font-weight:600;"),
-                    ui.tags.td(jb["error_message"][:100] or "—", style="padding:5px 8px;font-size:11.5px;color:#991B1B;"),
-                    ui.tags.td(action_btn, style="padding:5px 8px;text-align:right;"),
-                )
-            )
-
-        return ui.div(
-            ui.h6("Publikationsstand (Entwurf · Freigabe · Live)", style="margin:8px 0 6px 0;color:#002855;font-weight:600;"),
-            ui.div(
-                ui.tags.table(
-                    ui.tags.thead(
-                        ui.tags.tr(
-                            ui.tags.th("Artikel", style="text-align:left;padding:5px 8px;border-bottom:1px solid #D6DEE8;"),
-                            ui.tags.th("Entwurf", style="text-align:left;padding:5px 8px;border-bottom:1px solid #D6DEE8;"),
-                            ui.tags.th("Freigabe", style="text-align:left;padding:5px 8px;border-bottom:1px solid #D6DEE8;"),
-                            ui.tags.th("Live-Fassung", style="text-align:left;padding:5px 8px;border-bottom:1px solid #D6DEE8;"),
-                            ui.tags.th("Jüngster Auftrag", style="text-align:left;padding:5px 8px;border-bottom:1px solid #D6DEE8;"),
-                        )
-                    ),
-                    ui.tags.tbody(*pub_rows),
-                    style="width:100%;border-collapse:collapse;font-size:12.5px;",
-                ),
-                style="max-height:170px;overflow-y:auto;border:1px solid #D6DEE8;border-radius:6px;margin-bottom:12px;",
-            ),
-            ui.h6("Publikationsaufträge & Fehlerdetails", style="margin:0 0 6px 0;color:#002855;font-weight:600;"),
-            ui.div(
-                ui.tags.table(
-                    ui.tags.thead(
-                        ui.tags.tr(
-                            ui.tags.th("Auftrag", style="text-align:left;padding:5px 8px;border-bottom:1px solid #D6DEE8;"),
-                            ui.tags.th("Aktion / Ziel", style="text-align:left;padding:5px 8px;border-bottom:1px solid #D6DEE8;"),
-                            ui.tags.th("Status", style="text-align:left;padding:5px 8px;border-bottom:1px solid #D6DEE8;"),
-                            ui.tags.th("Fehler / Hinweis", style="text-align:left;padding:5px 8px;border-bottom:1px solid #D6DEE8;"),
-                            ui.tags.th("", style="text-align:right;padding:5px 8px;border-bottom:1px solid #D6DEE8;"),
-                        )
-                    ),
-                    ui.tags.tbody(*job_rows),
-                    style="width:100%;border-collapse:collapse;font-size:12.5px;",
-                ),
-                style="max-height:160px;overflow-y:auto;border:1px solid #D6DEE8;border-radius:6px;margin-bottom:12px;",
-            ),
-            ui.h6("Rollen- & Zuweisungsprotokoll", style="margin:0 0 6px 0;color:#002855;font-weight:600;"),
-            ui.div(
-                ui.tags.table(
-                    ui.tags.thead(
-                        ui.tags.tr(
-                            ui.tags.th("Zeitpunkt", style="text-align:left;padding:5px 8px;border-bottom:1px solid #D6DEE8;"),
-                            ui.tags.th("Ausgeführt von", style="text-align:left;padding:5px 8px;border-bottom:1px solid #D6DEE8;"),
-                            ui.tags.th("Aktion", style="text-align:left;padding:5px 8px;border-bottom:1px solid #D6DEE8;"),
-                            ui.tags.th("Ziel-Konto", style="text-align:left;padding:5px 8px;border-bottom:1px solid #D6DEE8;"),
-                            ui.tags.th("Artikel-ID", style="text-align:left;padding:5px 8px;border-bottom:1px solid #D6DEE8;"),
-                        )
-                    ),
-                    ui.tags.tbody(*audit_rows),
-                    style="width:100%;border-collapse:collapse;font-size:12.5px;",
-                ),
-                style="max-height:170px;overflow-y:auto;border:1px solid #D6DEE8;border-radius:6px;",
-            ),
-        )
+        return build_admin_publications_audit(audit_entries, pub_overview, pub_jobs, ui_mod=ui)
 
     if callable(output):
         output(id="admin_articles_table_ui")(render.ui(_render_admin_articles_table))
@@ -985,7 +767,8 @@ def register_admin_handlers(
         await broadcast_article_list_to_all(exclude_session_id=state.session_id)
         _bump_perm_refresh()
         await state.send_article_list(state.current_article_id.get())
-        _bump_admin_refresh()
+        _bump_admin_articles_refresh()
+        _bump_admin_audit_refresh()
         ui.notification_show("Artikelzuordnung aktualisiert.", type="message", duration=3)
 
     @reactive.effect
@@ -1031,7 +814,8 @@ def register_admin_handlers(
             ui.notification_show(res.get("error", "Fehler beim Speichern der Rolle"), type="warning", duration=5)
             return
         _bump_perm_refresh()
-        _bump_admin_refresh()
+        _bump_admin_users_refresh()
+        _bump_admin_audit_refresh()
         ui.notification_show(f"Globale Rolle für {res['user_id']} gespeichert.", type="message", duration=3)
 
     @reactive.effect
@@ -1056,8 +840,11 @@ def register_admin_handlers(
         if not res.get("success"):
             ui.notification_show(res.get("error", "Aktion fehlgeschlagen"), type="warning", duration=5)
             return
+        if not new_active:
+            await revoke_all_sessions_for_user(target_uid)
         _bump_perm_refresh()
-        _bump_admin_refresh()
+        _bump_admin_users_refresh()
+        _bump_admin_audit_refresh()
         status_txt = "reaktiviert" if new_active else "deaktiviert"
         ui.notification_show(f"Benutzer {res['user_id']} {status_txt}.", type="message", duration=3)
 
@@ -1078,7 +865,8 @@ def register_admin_handlers(
             ui.notification_show(res.get("error", "Löschen nicht möglich"), type="warning", duration=5)
             return
         _bump_perm_refresh()
-        _bump_admin_refresh()
+        _bump_admin_users_refresh()
+        _bump_admin_audit_refresh()
         ui.notification_show(f"Benutzer {res['user_id']} gelöscht.", type="message", duration=3)
 
     @reactive.effect
@@ -1094,7 +882,7 @@ def register_admin_handlers(
         if job_id <= 0:
             return
         res = await asyncio.to_thread(poll_publication_job, job_id)
-        _bump_admin_refresh()
+        _bump_admin_audit_refresh()
         if res.get("success"):
             state.notify(f"Auftrag #{job_id} erfolgreich abgeschlossen.", type="message", duration=4)
         else:
@@ -1113,8 +901,28 @@ def register_admin_handlers(
         if job_id <= 0:
             return
         res = await asyncio.to_thread(retry_publication_job, job_id, state.current_user_id)
-        _bump_admin_refresh()
+        _bump_admin_audit_refresh()
         if res.get("success"):
             state.notify(f"Auftrag #{job_id} erfolgreich wiederholt.", type="message", duration=4)
         else:
             state.notify(res.get("error", "Wiederholung fehlgeschlagen"), type="warning", duration=5)
+
+    if hasattr(input, "lukb_admin_cancel_job"):
+        @reactive.effect
+        @reactive.event(input.lukb_admin_cancel_job)
+        @guard_async_effect(logger, "Publikationsauftrag zurücksetzen", state)
+        async def _on_admin_cancel_job() -> None:
+            if not await asyncio.to_thread(is_global_admin, state.current_user_id):
+                return
+            try:
+                job_id = int(input.lukb_admin_cancel_job())
+            except (TypeError, ValueError):
+                return
+            if job_id <= 0:
+                return
+            res = await asyncio.to_thread(cancel_stuck_publication_job, job_id, state.current_user_id)
+            _bump_admin_audit_refresh()
+            if res.get("success"):
+                state.notify(f"Auftrag #{job_id} wurde zurückgesetzt.", type="message", duration=4)
+            else:
+                state.notify(res.get("error", "Zurücksetzen fehlgeschlagen"), type="warning", duration=5)

@@ -72,17 +72,22 @@
       closePubModal();
       return;
     }
-    if (state.isDirty) {
-      flushAutosave(false);
+    const doSelect = function () {
+      if (window.Shiny && window.Shiny.setInputValue) {
+        window.Shiny.setInputValue(
+          "lukb_select_article",
+          { id: articleId, ts: Date.now() },
+          { priority: "event" }
+        );
+      }
+      closePubModal();
+    };
+    if (typeof E.ensureSavedBeforeAction === "function") {
+      E.ensureSavedBeforeAction(2500).then(doSelect);
+    } else {
+      if (state.isDirty) flushAutosave(false);
+      doSelect();
     }
-    if (window.Shiny && window.Shiny.setInputValue) {
-      window.Shiny.setInputValue(
-        "lukb_select_article",
-        { id: articleId, ts: Date.now() },
-        { priority: "event" }
-      );
-    }
-    closePubModal();
   }
 
   function buildSidebarArticleCard(item, activeId, compact) {
@@ -839,7 +844,7 @@
         (ev.ctrlKey || ev.metaKey) &&
         ev.key &&
         ev.key.toLowerCase() === "b" &&
-        !ev.target.closest(".richtext-editable, .grid-cell-input") &&
+        !ev.target.closest(".richtext-editable, .grid-cell-input, .table-editor-scroll") &&
         !ev.target.isContentEditable
       ) {
         ev.preventDefault();
@@ -858,7 +863,7 @@
             target.tagName === "TEXTAREA" ||
             target.isContentEditable ||
             target.closest(".richtext-editable, .grid-cell-input"));
-        if (!isTextEditing) {
+        if (!isTextEditing && state.editMode !== "readonly") {
           if (state.undoStack && state.undoStack.length > 0) {
             ev.preventDefault();
             performUndo();

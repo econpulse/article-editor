@@ -55,11 +55,26 @@ def _slugify(text: str) -> str:
 
 
 def _make_article_slug(doc: ArticleDocument) -> str:
-    """Generiert einen eindeutigen Slug aus Publikationsdatum, Titel und ID-Suffix."""
-    date_part = (doc.metadata.publication_date or "2026-01-01").replace("/", "-")
+    """Generiert einen eindeutigen, traversal-sicheren Slug aus Publikationsdatum, Titel und ID-Suffix."""
+    raw_date = (doc.metadata.publication_date or "2026-01-01").strip().lower()
+    date_part = re.sub(r"[^a-z0-9-]+", "-", raw_date.replace("/", "-")).strip("-")[:24] or "2026-01-01"
     title_part = _slugify(doc.metadata.title)
-    short_id = doc.id[:8]
-    return f"{date_part}-{title_part}-{short_id}"
+    short_id = re.sub(r"[^a-z0-9-]+", "", (doc.id or "art")[:8].lower()) or "art"
+    slug = f"{date_part}-{title_part}-{short_id}"
+    slug = re.sub(r"-{2,}", "-", slug).strip("-")[:120]
+    return slug or "publikation"
+
+
+def _safe_article_dir(dist_dir: Path, slug: str) -> Path | None:
+    """Löst einen Artikel-Unterordner nur auf, wenn er strikt innerhalb von `dist_dir/articles` liegt."""
+    clean_slug = re.sub(r"[^a-z0-9-]+", "-", (slug or "").strip().lower()).strip("-")
+    if not clean_slug or clean_slug != (slug or "").strip().lower():
+        return None
+    articles_root = (dist_dir / "articles").resolve()
+    candidate = (articles_root / clean_slug).resolve()
+    if candidate == articles_root or not candidate.is_relative_to(articles_root):
+        return None
+    return candidate
 
 
 def _get_portal_jinja_env() -> Environment:
@@ -227,6 +242,10 @@ def _render_portal_index(dist_dir: Path, manifest: dict[str, Any]) -> None:
 
 def _inject_portal_nav(article_html: str, slug: str, has_pdf: bool) -> str:
     """Fügt in die generierte Artikel-HTML-Seite eine dezente Portal-Navigationsleiste ein."""
+    import html as _html
+    from urllib.parse import quote as _url_quote
+
+    safe_pdf_href = _html.escape(f"{_url_quote(slug, safe='-_')}.pdf", quote=True)
     nav_bar = f"""
   <header class="article-nav-header">
     <div class="article-nav-container">
@@ -235,7 +254,7 @@ def _inject_portal_nav(article_html: str, slug: str, has_pdf: bool) -> str:
         Zurück zur Publikations-Übersicht
       </a>
       <div class="article-nav-actions">
-        {"<a href='" + slug + ".pdf' download class='btn-nav-pdf'><svg width='16' height='16' fill='none' stroke='currentColor' viewBox='0 0 24 24'><path stroke-linecap='round' stroke-linejoin='round' stroke-width='2' d='M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4'></path></svg> PDF Dokument</a>" if has_pdf else ""}
+        {"<a href='" + safe_pdf_href + "' download class='btn-nav-pdf'><svg width='16' height='16' fill='none' stroke='currentColor' viewBox='0 0 24 24'><path stroke-linecap='round' stroke-linejoin='round' stroke-width='2' d='M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4'></path></svg> PDF Dokument</a>" if has_pdf else ""}
       </div>
     </div>
   </header>
@@ -283,12 +302,25 @@ def build_portal_meta_entry(
     }
 
 
+def _prune_orphan_article_dirs(dist_dir: Path, active_slugs: set[str]) -> None:
+    """Entfernt verwaiste Artikel-Unterordner unter dist_dir/articles."""
+    articles_root = dist_dir / "articles"
+    if not articles_root.is_dir():
+        return
+    for child in articles_root.iterdir():
+        if child.is_dir() and child.name not in active_slugs:
+            safe_dir = _safe_article_dir(dist_dir, child.name)
+            if safe_dir is not None and safe_dir.exists():
+                shutil.rmtree(safe_dir, ignore_errors=True)
+
+
 def publish_article(
     doc: ArticleDocument,
     output_dir: Path | None = None,
     user: str = "Investment Office",
     change_note: str = "",
     sync_with_db: bool | None = None,
+    deploy_to_connect: bool = True,
 ) -> dict[str, Any]:
     """
     Publiziert einen Artikel auf das statische Portal (oder überschreibt einen bestehenden).
@@ -305,6 +337,7 @@ def publish_article(
             user=user,
             change_note=change_note,
             sync_with_db=sync_with_db,
+            deploy_to_connect=deploy_to_connect,
         )
 
 
@@ -314,6 +347,7 @@ def _publish_article_locked(
     user: str = "Investment Office",
     change_note: str = "",
     sync_with_db: bool | None = None,
+    deploy_to_connect: bool = True,
 ) -> dict[str, Any]:
     dist_dir = output_dir or STATIC_PORTAL_DIR
     dist_dir.mkdir(parents=True, exist_ok=True)
@@ -326,11 +360,13 @@ def _publish_article_locked(
 
     # Falls der Artikel bereits unter einem anderen Slug publiziert war: alten Ordner aufräumen
     if existing_entry and existing_entry.get("slug") and existing_entry.get("slug") != slug:
-        old_dir = dist_dir / "articles" / existing_entry["slug"]
-        if old_dir.exists():
+        old_dir = _safe_article_dir(dist_dir, str(existing_entry["slug"]))
+        if old_dir is not None and old_dir.exists():
             shutil.rmtree(old_dir, ignore_errors=True)
 
-    article_dir = dist_dir / "articles" / slug
+    article_dir = _safe_article_dir(dist_dir, slug)
+    if article_dir is None:
+        raise ValueError(f"Ungültiger Artikel-Slug: {slug}")
     article_dir.mkdir(parents=True, exist_ok=True)
 
     # 1. Typst PDF rendern
@@ -447,15 +483,16 @@ def _publish_article_locked(
 
     # 5. Optional: Automatisches Deployment auf Posit Connect (falls API konfiguriert)
     connect_deploy = None
-    try:
-        from services.connect_client import deploy_bundle_to_connect, is_connect_configured
+    if deploy_to_connect:
+        try:
+            from services.connect_client import deploy_bundle_to_connect, is_connect_configured
 
-        if is_connect_configured():
-            bundle_path = create_connect_bundle(output_dir=dist_dir)
-            connect_deploy = deploy_bundle_to_connect(bundle_path)
-    except Exception as exc:
-        logger.error(f"Fehler beim Posit Connect API Deployment: {exc}")
-        connect_deploy = {"success": False, "error": str(exc)}
+            if is_connect_configured():
+                bundle_path = create_connect_bundle(output_dir=dist_dir)
+                connect_deploy = deploy_bundle_to_connect(bundle_path)
+        except Exception as exc:
+            logger.error(f"Fehler beim Posit Connect API Deployment: {exc}")
+            connect_deploy = {"success": False, "error": str(exc)}
 
     return {
         "success": True,
@@ -470,16 +507,28 @@ def _publish_article_locked(
     }
 
 
-def unpublish_article(article_id: str, output_dir: Path | None = None) -> dict[str, Any]:
+def unpublish_article(
+    article_id: str,
+    output_dir: Path | None = None,
+    deploy_to_connect: bool = True,
+) -> dict[str, Any]:
     """
     Entfernt einen publizierten Artikel vollständig vom statischen Portal.
     Löscht den Artikel-Ordner und aktualisiert die Übersichtsseite und den Suchindex.
     """
     with _PORTAL_PUBLISH_LOCK:
-        return _unpublish_article_locked(article_id=article_id, output_dir=output_dir)
+        return _unpublish_article_locked(
+            article_id=article_id,
+            output_dir=output_dir,
+            deploy_to_connect=deploy_to_connect,
+        )
 
 
-def _unpublish_article_locked(article_id: str, output_dir: Path | None = None) -> dict[str, Any]:
+def _unpublish_article_locked(
+    article_id: str,
+    output_dir: Path | None = None,
+    deploy_to_connect: bool = True,
+) -> dict[str, Any]:
     dist_dir = output_dir or STATIC_PORTAL_DIR
     if not dist_dir.exists():
         return {"success": True, "action": "unpublish_noop", "message": "Portalverzeichnis existiert nicht."}
@@ -497,8 +546,8 @@ def _unpublish_article_locked(article_id: str, output_dir: Path | None = None) -
 
     slug = existing_entry.get("slug")
     if slug:
-        article_dir = dist_dir / "articles" / slug
-        if article_dir.exists():
+        article_dir = _safe_article_dir(dist_dir, str(slug))
+        if article_dir is not None and article_dir.exists():
             shutil.rmtree(article_dir, ignore_errors=True)
 
     # 1. Snapshot in MSSQL deaktivieren (bleibt für Audit-Historie erhalten)
@@ -517,14 +566,15 @@ def _unpublish_article_locked(article_id: str, output_dir: Path | None = None) -
 
     # Automatisches Deployment auf Posit Connect nach Entfernen
     connect_deploy = None
-    try:
-        from services.connect_client import deploy_bundle_to_connect, is_connect_configured
-        if is_connect_configured():
-            bundle_path = create_connect_bundle(output_dir=dist_dir)
-            connect_deploy = deploy_bundle_to_connect(bundle_path)
-    except Exception as exc:
-        logger.error(f"Fehler beim Posit Connect API Deployment nach Unpublish: {exc}")
-        connect_deploy = {"success": False, "error": str(exc)}
+    if deploy_to_connect:
+        try:
+            from services.connect_client import deploy_bundle_to_connect, is_connect_configured
+            if is_connect_configured():
+                bundle_path = create_connect_bundle(output_dir=dist_dir)
+                connect_deploy = deploy_bundle_to_connect(bundle_path)
+        except Exception as exc:
+            logger.error(f"Fehler beim Posit Connect API Deployment nach Unpublish: {exc}")
+            connect_deploy = {"success": False, "error": str(exc)}
 
     return {
         "success": True,
@@ -569,18 +619,22 @@ def _restore_portal_from_snapshots_locked(output_dir: Path | None = None) -> dic
                 for item in published_items:
                     doc = get_article(item["id"])
                     if doc:
-                        publish_article(doc, output_dir=dist_dir)
+                        publish_article(doc, output_dir=dist_dir, deploy_to_connect=False)
                 active_snaps = get_active_published_snapshots()
         except Exception as exc:
             logger.warning(f"Initial-Migration für Snapshots fehlgeschlagen: {exc}")
 
     manifest: dict[str, Any] = {"articles": {}, "last_updated": datetime.now(timezone.utc).isoformat()}
+    active_slugs: set[str] = set()
 
     for snap in active_snaps:
         slug = snap.get("slug")
         if not slug:
             continue
-        article_dir = dist_dir / "articles" / slug
+        article_dir = _safe_article_dir(dist_dir, str(slug))
+        if article_dir is None:
+            continue
+        active_slugs.add(article_dir.name)
         article_dir.mkdir(parents=True, exist_ok=True)
 
         # 1. Gespeichertes Original-HTML schreiben
@@ -602,6 +656,7 @@ def _restore_portal_from_snapshots_locked(output_dir: Path | None = None) -> dic
         meta["has_pdf"] = has_pdf
         manifest["articles"][snap["article_id"]] = meta
 
+    _prune_orphan_article_dirs(dist_dir, active_slugs)
     _write_manifest(dist_dir, manifest)
     _render_portal_index(dist_dir, manifest)
 
@@ -628,17 +683,44 @@ def rebuild_full_portal(
         _ensure_portal_assets(dist_dir)
 
         docs_to_publish = articles or []
+        published_slugs: set[str] = set()
         for doc in docs_to_publish:
-            res = publish_article(doc, output_dir=dist_dir)
+            res = publish_article(
+                doc,
+                output_dir=dist_dir,
+                sync_with_db=False,
+                deploy_to_connect=False,
+            )
+            if res.get("slug"):
+                published_slugs.add(str(res["slug"]))
             logger.info(f"Rebuild: {doc.id} -> {res.get('slug')}")
 
         manifest = _read_manifest(dist_dir)
+        active_ids = {d.id for d in docs_to_publish}
+        if docs_to_publish:
+            for aid in list(manifest.get("articles", {}).keys()):
+                if aid not in active_ids:
+                    manifest["articles"].pop(aid, None)
+            _prune_orphan_article_dirs(dist_dir, published_slugs)
+            _write_manifest(dist_dir, manifest)
         _render_portal_index(dist_dir, manifest)
+
+        connect_deploy = None
+        try:
+            from services.connect_client import deploy_bundle_to_connect, is_connect_configured
+
+            if is_connect_configured():
+                bundle_path = create_connect_bundle(output_dir=dist_dir)
+                connect_deploy = deploy_bundle_to_connect(bundle_path)
+        except Exception as exc:
+            logger.error(f"Fehler beim Posit Connect API Deployment nach Rebuild: {exc}")
+            connect_deploy = {"success": False, "error": str(exc)}
 
         return {
             "success": True,
             "total_published": len(manifest.get("articles", {})),
             "dist_dir": str(dist_dir),
+            "connect_deploy": connect_deploy,
         }
 
 
@@ -686,6 +768,8 @@ def create_connect_bundle(
         try:
             with tarfile.open(tmp_archive, "w:gz") as tar:
                 for item in dist_dir.rglob("*"):
+                    if item.is_symlink() or item.name.endswith(".tmp"):
+                        continue
                     arcname = item.relative_to(dist_dir)
                     tar.add(item, arcname=str(arcname), recursive=False)
             os.replace(tmp_archive, target_archive)

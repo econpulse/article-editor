@@ -22,7 +22,7 @@ from server.collab import (
     set_peer_auto_preview,
     set_peer_preview_mode,
 )
-from server.state import SessionState, guard_async_effect
+from server.state import SessionState, guard_async_effect, is_state_active_authenticated
 from services.chart_common import _render_empty_state_svg
 from services.chart_generator import generate_db_chart_svg
 from services.custom_chart_generator import generate_custom_chart_svg
@@ -44,6 +44,8 @@ def register_preview_handlers(
         message_name: str,
         is_db_chart: bool,
     ) -> None:
+        if not await is_state_active_authenticated(state):
+            return
         if not isinstance(payload, dict):
             return
         blk = payload.get("block")
@@ -102,6 +104,8 @@ def register_preview_handlers(
     @reactive.event(input.lukb_search_tickers)
     @guard_async_effect(logger, "Ticker-Suche", state)
     async def _on_search_tickers() -> None:
+        if not await is_state_active_authenticated(state):
+            return
         payload = input.lukb_search_tickers()
         if not isinstance(payload, dict):
             return
@@ -123,6 +127,8 @@ def register_preview_handlers(
         @reactive.event(input.lukb_resolve_table_cells)
         @guard_async_effect(logger, "Tabellenzellen-DB-Auflösung", state)
         async def _on_resolve_table_cells() -> None:
+            if not await is_state_active_authenticated(state):
+                return
             payload = input.lukb_resolve_table_cells()
             if not isinstance(payload, dict):
                 return
@@ -159,6 +165,8 @@ def register_preview_handlers(
     @reactive.event(input.lukb_request_live_preview)
     @guard_async_effect(logger, "Live-Vorschau", state)
     async def _on_request_live_preview() -> None:
+        if not await is_state_active_authenticated(state):
+            return
         payload = input.lukb_request_live_preview()
         if not isinstance(payload, dict) or "article" not in payload:
             return
@@ -172,7 +180,9 @@ def register_preview_handlers(
         try:
             doc = ArticleDocument.model_validate(article_data)
             active_aid = state.current_article_id.get()
-            if active_aid and doc.id != active_aid:
+            if not active_aid or doc.id != active_aid:
+                return
+            if not await asyncio.to_thread(state.can_access_article, doc.id, "read"):
                 return
             client_edit_seq = payload.get("client_edit_seq")
             state.enqueue_preview(

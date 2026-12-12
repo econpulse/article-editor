@@ -6,11 +6,13 @@ Plain-Text-Dateien und überführt sie in ein neues ArticleDocument.
 
 from __future__ import annotations
 
+import hashlib
 import html
 import io
 import logging
 import re
 import uuid
+import zipfile
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Optional
@@ -35,11 +37,40 @@ from schemas.article import (
     TableMerge,
 )
 from services.html_to_typst import sanitize_richtext_html
+from services.svg_sanitize import sanitize_svg_bytes
 
 logger = logging.getLogger("lukb_cms.importer")
 
 DEFAULT_IMPORT_TEMPLATE_ID = "investment_focus"
 MAX_IMPORT_IMAGE_BYTES = 15 * 1024 * 1024  # Analog zu server/editor_handlers.py
+MAX_DOCX_UNCOMPRESSED_BYTES = 100 * 1024 * 1024  # 100 MB entpacktes Limit (ZIP-Bomb-Schutz)
+MAX_DOCX_ZIP_ENTRIES = 1000
+MAX_DOCX_ZIP_RATIO = 100
+MAX_IMPORT_IMAGES = 60
+MAX_IMPORT_TOTAL_IMAGE_BYTES = 50 * 1024 * 1024
+
+
+def _validate_docx_zip_safety(data: bytes, filename: str) -> None:
+    """Prüft das DOCX-ZIP-Archiv vor dem Öffnen auf ZIP-Bomben, Entry-Flut und Kompressionsrate."""
+    try:
+        with zipfile.ZipFile(io.BytesIO(data), "r") as zf:
+            infos = zf.infolist()
+            if len(infos) > MAX_DOCX_ZIP_ENTRIES:
+                raise ValueError(
+                    f"Die Word-Datei '{filename}' enthält zu viele Archiv-Einträge ({len(infos)} > {MAX_DOCX_ZIP_ENTRIES})."
+                )
+            total_uncompressed = sum(max(0, info.file_size) for info in infos)
+            if total_uncompressed > MAX_DOCX_UNCOMPRESSED_BYTES:
+                raise ValueError(
+                    f"Die entpackte Grösse von '{filename}' überschreitet das Limit von 100 MB."
+                )
+            compressed_len = max(1, len(data))
+            if total_uncompressed > 10 * 1024 * 1024 and (total_uncompressed / compressed_len) > MAX_DOCX_ZIP_RATIO:
+                raise ValueError(
+                    f"Verdächtiges Kompressionsverhältnis in '{filename}' (möglicher ZIP-Bomb-Schutz)."
+                )
+    except zipfile.BadZipFile as exc:
+        raise ValueError(f"Die Word-Datei '{filename}' ist kein gültiges ZIP/DOCX-Archiv: {exc}") from exc
 
 _SUPPORTED_IMAGE_MIMES: dict[str, str] = {
     "image/png": ".png",
@@ -241,7 +272,7 @@ def _paragraph_inline_html(paragraph: Paragraph) -> str:
             if tag == qn("w:del"):
                 # Gelöschte Track-Changes-Inhalte überspringen
                 continue
-            if tag == qn("w:ins"):
+            if tag in (qn("w:ins"), qn("w:sdt"), qn("w:sdtContent")):
                 _walk(child)
                 continue
             if tag == qn("w:r"):
@@ -310,7 +341,58 @@ def _detect_heading_level(paragraph: Paragraph) -> Optional[int]:
     return None
 
 
-def _detect_list_kind(paragraph: Paragraph) -> Optional[str]:
+def _build_numbering_format_cache(word_doc: Any) -> dict[tuple[str, str], str]:
+    """Erstellt einen O(1)-Lookup (numId, ilvl) -> 'ol'|'ul' für das gesamte DOCX-Dokument."""
+    cache: dict[tuple[str, str], str] = {}
+    ordered_fmts = {"decimal", "lowerletter", "upperletter", "lowerroman", "upperroman"}
+    try:
+        numbering_part = getattr(word_doc.part, "numbering_part", None)
+        if numbering_part is None:
+            return cache
+        n_el = numbering_part.numbering_definitions._numbering
+        abstract_formats: dict[str, dict[str, str]] = {}
+        for abs_el in n_el.findall(qn("w:abstractNum")):
+            abs_id = abs_el.get(qn("w:abstractNumId"))
+            if not abs_id:
+                continue
+            lvl_map: dict[str, str] = {}
+            for lvl_el in abs_el.findall(qn("w:lvl")):
+                ilvl_val = str(lvl_el.get(qn("w:ilvl")) or "0")
+                fmt_el = lvl_el.find(qn("w:numFmt"))
+                fmt = ((fmt_el.get(qn("w:val")) if fmt_el is not None else "") or "").lower()
+                lvl_map[ilvl_val] = "ol" if fmt in ordered_fmts else "ul"
+            abstract_formats[str(abs_id)] = lvl_map
+
+        for num_el in n_el.findall(qn("w:num")):
+            num_id = num_el.get(qn("w:numId"))
+            abs_ref = num_el.find(qn("w:abstractNumId"))
+            abs_id = abs_ref.get(qn("w:val")) if abs_ref is not None else None
+            if not num_id or not abs_id:
+                continue
+            for ilvl_val, kind in abstract_formats.get(str(abs_id), {}).items():
+                cache[(str(num_id), ilvl_val)] = kind
+    except Exception:
+        pass
+    return cache
+
+
+def _iter_docx_body_elements(parent_elm: Any):
+    """Durchläuft direkte Absätze/Tabellen sowie Inhalte innerhalb von Content Controls (w:sdt)."""
+    for child in parent_elm:
+        if isinstance(child, (CT_P, CT_Tbl)):
+            yield child
+        elif child.tag == qn("w:sdt"):
+            sdt_content = child.find(qn("w:sdtContent"))
+            if sdt_content is not None:
+                yield from _iter_docx_body_elements(sdt_content)
+        elif child.tag == qn("w:sdtContent"):
+            yield from _iter_docx_body_elements(child)
+
+
+def _detect_list_kind(
+    paragraph: Paragraph,
+    numbering_cache: Optional[dict[tuple[str, str], str]] = None,
+) -> Optional[str]:
     """Erkennt Listenabsätze und gibt `'ol'` oder `'ul'` zurück (sonst `None`)."""
     ppr = paragraph._p.find(qn("w:pPr"))
     style_name = ((paragraph.style.name if paragraph.style else "") or "").strip()
@@ -328,35 +410,40 @@ def _detect_list_kind(paragraph: Paragraph) -> Optional[str]:
         num_id = num_id_el.get(qn("w:val")) if num_id_el is not None else None
         ilvl = ilvl_el.get(qn("w:val")) if ilvl_el is not None else "0"
         if num_id and num_id != "0":
-            try:
-                numbering_part = paragraph.part.numbering_part
-                if numbering_part is not None:
-                    n_el = numbering_part.numbering_definitions._numbering
-                    abstract_id = None
-                    for num_el in n_el.findall(qn("w:num")):
-                        if num_el.get(qn("w:numId")) == str(num_id):
-                            abs_ref = num_el.find(qn("w:abstractNumId"))
-                            if abs_ref is not None:
-                                abstract_id = abs_ref.get(qn("w:val"))
-                            break
-                    if abstract_id is not None:
-                        for abs_el in n_el.findall(qn("w:abstractNum")):
-                            if abs_el.get(qn("w:abstractNumId")) == str(abstract_id):
-                                for lvl_el in abs_el.findall(qn("w:lvl")):
-                                    if lvl_el.get(qn("w:ilvl")) == str(ilvl):
-                                        fmt_el = lvl_el.find(qn("w:numFmt"))
-                                        fmt = (fmt_el.get(qn("w:val")) if fmt_el is not None else "") or ""
-                                        if fmt.lower() in (
-                                            "decimal",
-                                            "lowerletter",
-                                            "upperletter",
-                                            "lowerroman",
-                                            "upperroman",
-                                        ):
-                                            return "ol"
-                                        return "ul"
-            except Exception:
-                pass
+            if numbering_cache is not None:
+                cached = numbering_cache.get((str(num_id), str(ilvl)))
+                if cached is not None:
+                    return cached
+            else:
+                try:
+                    numbering_part = paragraph.part.numbering_part
+                    if numbering_part is not None:
+                        n_el = numbering_part.numbering_definitions._numbering
+                        abstract_id = None
+                        for num_el in n_el.findall(qn("w:num")):
+                            if num_el.get(qn("w:numId")) == str(num_id):
+                                abs_ref = num_el.find(qn("w:abstractNumId"))
+                                if abs_ref is not None:
+                                    abstract_id = abs_ref.get(qn("w:val"))
+                                break
+                        if abstract_id is not None:
+                            for abs_el in n_el.findall(qn("w:abstractNum")):
+                                if abs_el.get(qn("w:abstractNumId")) == str(abstract_id):
+                                    for lvl_el in abs_el.findall(qn("w:lvl")):
+                                        if lvl_el.get(qn("w:ilvl")) == str(ilvl):
+                                            fmt_el = lvl_el.find(qn("w:numFmt"))
+                                            fmt = (fmt_el.get(qn("w:val")) if fmt_el is not None else "") or ""
+                                            if fmt.lower() in (
+                                                "decimal",
+                                                "lowerletter",
+                                                "upperletter",
+                                                "lowerroman",
+                                                "upperroman",
+                                            ):
+                                                return "ol"
+                                            return "ul"
+                except Exception:
+                    pass
 
     if _ORDERED_LIST_STYLE_RE.search(style_name):
         return "ol"
@@ -369,10 +456,15 @@ def _extract_paragraph_images(
     asset_saver: Optional[AssetSaver],
     warnings: list[str],
     stats: dict[str, int],
+    *,
+    image_state: Optional[dict[str, Any]] = None,
 ) -> list[dict[str, Any]]:
-    """Extrahiert eingebettete Grafiken aus einem Absatz und speichert sie via `asset_saver`."""
+    """Extrahiert eingebettete Grafiken aus einem Absatz und speichert sie dedupliziert via `asset_saver`."""
     figures: list[dict[str, Any]] = []
     related_parts = getattr(paragraph.part, "related_parts", {})
+    if image_state is None:
+        image_state = {"seen_hashes": {}, "count": 0, "total_bytes": 0}
+    seen_hashes: dict[str, str] = image_state.setdefault("seen_hashes", {})
 
     rids: list[str] = []
     seen_rids: set[str] = set()
@@ -423,14 +515,37 @@ def _extract_paragraph_images(
             warnings.append(f"Grafik '{part_name}' überschreitet das Limit von 15 MB und wurde übersprungen.")
             continue
 
+        if mime_type == "image/svg+xml":
+            try:
+                blob = sanitize_svg_bytes(blob)
+            except ValueError as exc:
+                stats["skipped_images"] += 1
+                warnings.append(f"SVG-Grafik '{part_name}' wurde aus Sicherheitsgründen übersprungen: {exc}")
+                continue
+
         ext = _SUPPORTED_IMAGE_MIMES[mime_type]
         if not part_name.lower().endswith(ext):
             part_name = f"{Path(part_name).stem}{ext}"
 
-        if asset_saver is not None:
-            asset_id = asset_saver(part_name, mime_type, blob, article_id)
+        digest = hashlib.sha256(blob).hexdigest()
+        if digest in seen_hashes:
+            asset_id = seen_hashes[digest]
         else:
-            asset_id = f"asset_{uuid.uuid4().hex[:12]}"
+            if image_state.get("count", 0) >= MAX_IMPORT_IMAGES:
+                stats["skipped_images"] += 1
+                warnings.append(f"Maximale Anzahl von {MAX_IMPORT_IMAGES} Grafiken pro Import erreicht.")
+                continue
+            if image_state.get("total_bytes", 0) + len(blob) > MAX_IMPORT_TOTAL_IMAGE_BYTES:
+                stats["skipped_images"] += 1
+                warnings.append("Gesamt-Bildvolumen von 50 MB pro Import überschritten.")
+                continue
+            if asset_saver is not None:
+                asset_id = asset_saver(part_name, mime_type, blob, article_id)
+            else:
+                asset_id = f"asset_{uuid.uuid4().hex[:12]}"
+            seen_hashes[digest] = asset_id
+            image_state["count"] = int(image_state.get("count", 0)) + 1
+            image_state["total_bytes"] = int(image_state.get("total_bytes", 0)) + len(blob)
 
         figures.append(
             FigureBlock(
@@ -578,6 +693,7 @@ def import_docx_bytes(
     asset_saver: Optional[AssetSaver] = None,
 ) -> ImportResult:
     """Importiert eine Word-Datei (.docx) in ein neues ArticleDocument."""
+    _validate_docx_zip_safety(data, filename)
     try:
         word_doc = docx.Document(io.BytesIO(data))
     except Exception as exc:
@@ -601,6 +717,7 @@ def import_docx_bytes(
     blocks: list[dict[str, Any]] = []
     warnings: list[str] = []
     stats = {"headings": 0, "paragraphs": 0, "figures": 0, "tables": 0, "skipped_images": 0}
+    image_state: dict[str, Any] = {"seen_hashes": {}, "count": 0, "total_bytes": 0}
 
     pending_list_kind: Optional[str] = None
     pending_list_items: list[str] = []
@@ -619,14 +736,22 @@ def import_docx_bytes(
         pending_list_kind = None
         pending_list_items = []
 
-    for child in word_doc.element.body:
+    numbering_cache = _build_numbering_format_cache(word_doc)
+    for child in _iter_docx_body_elements(word_doc.element.body):
         if isinstance(child, CT_P):
             p = Paragraph(child, word_doc)
             style_name = ((p.style.name if p.style else "") or "").strip().lower()
             plain_text = _paragraph_plain_text(p)
 
             # Eingebettete Bilder im Absatz extrahieren
-            extracted_figures = _extract_paragraph_images(p, target_article_id, asset_saver, warnings, stats)
+            extracted_figures = _extract_paragraph_images(
+                p,
+                target_article_id,
+                asset_saver,
+                warnings,
+                stats,
+                image_state=image_state,
+            )
 
             # Dokument-Titel / Untertitel aus Word-Formatvorlagen übernehmen, falls noch leer
             if style_name in ("title", "titel") and plain_text and not metadata.title:
@@ -654,7 +779,7 @@ def import_docx_bytes(
                 continue
 
             # Listenabsatz
-            list_kind = _detect_list_kind(p)
+            list_kind = _detect_list_kind(p, numbering_cache=numbering_cache)
             inline_html = _paragraph_inline_html(p)
             if list_kind is not None and inline_html:
                 if pending_list_kind is not None and pending_list_kind != list_kind:
@@ -679,11 +804,14 @@ def import_docx_bytes(
 
         elif isinstance(child, CT_Tbl):
             _flush_list()
-            tbl = Table(child, word_doc)
-            tbl_block = _convert_docx_table(tbl)
-            if tbl_block is not None:
-                blocks.append(tbl_block)
-                stats["tables"] += 1
+            try:
+                tbl = Table(child, word_doc)
+                tbl_block = _convert_docx_table(tbl)
+                if tbl_block is not None:
+                    blocks.append(tbl_block)
+                    stats["tables"] += 1
+            except Exception as exc:
+                warnings.append(f"Eine komplexe Word-Tabelle konnte nicht vollständig importiert werden ({exc}).")
 
     _flush_list()
 

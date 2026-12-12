@@ -308,6 +308,9 @@
           return;
         }
         throw err;
+      } finally {
+        const tIdx = _activeRenderTasks.indexOf(renderTask);
+        if (tIdx !== -1) _activeRenderTasks.splice(tIdx, 1);
       }
 
       if (renderSeq !== _currentPdfRenderSeq) return;
@@ -477,6 +480,20 @@
   function resetPdfPreviewCache() {
     _lastRenderedPdfBase64 = "";
     cancelActivePdfRendering();
+    if (_activePdfDoc && typeof _activePdfDoc.destroy === "function") {
+      _activePdfDoc.destroy().catch(function () {});
+    }
+    _activePdfDoc = null;
+    _activeRenderState = null;
+    if (typeof document !== "undefined") {
+      const pdfContainer = document.getElementById("preview-container-pdf");
+      if (pdfContainer) {
+        pdfContainer.querySelectorAll("canvas").forEach(function (c) {
+          c.width = 0;
+          c.height = 0;
+        });
+      }
+    }
   }
 
   Object.assign(E, {

@@ -793,7 +793,7 @@
       if (typeof window.Sortable !== "undefined" && blk.series.length > 1) {
         seriesListEl._seriesSortable = window.Sortable.create(seriesListEl, {
           handle: ".db-series-drag-handle",
-          draggable: ".db-chart-series-row",
+          draggable: ".db-chart-series-card",
           animation: 150,
           ghostClass: "sortable-ghost",
           onStart: function () {

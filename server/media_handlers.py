@@ -12,7 +12,7 @@ import logging
 from shiny import Inputs, Outputs, Session, reactive, ui
 
 from config import can_publish, is_global_admin
-from server.state import SessionState, guard_async_effect
+from server.state import SessionState, guard_async_effect, is_state_active_authenticated
 from services.media_library import (
     approve_media_release,
     clone_shared_block_for_insert,
@@ -202,18 +202,25 @@ def register_media_handlers(
     @reactive.event(input.lukb_open_media_library)
     @guard_async_effect(logger, "Mediathek öffnen", state)
     async def _on_open_media_library() -> None:
+        if not await is_state_active_authenticated(state):
+            state.notify("Nicht authentifiziert: Mediathek nicht verfügbar.", type="warning", duration=4)
+            return
         await _show_media_modal(1)
 
     @reactive.effect
     @reactive.event(input.btn_media_search)
     @guard_async_effect(logger, "Mediathek-Suche", state)
     async def _on_media_search() -> None:
+        if not await is_state_active_authenticated(state):
+            return
         await _show_media_modal(1)
 
     @reactive.effect
     @reactive.event(input.lukb_media_request_release)
     @guard_async_effect(logger, "Mediathek-Freigabe anfordern", state)
     async def _on_media_request_release() -> None:
+        if not await is_state_active_authenticated(state):
+            return
         mid = str(input.lukb_media_request_release() or "").strip()
         if not mid:
             return
@@ -228,6 +235,8 @@ def register_media_handlers(
     @reactive.event(input.lukb_media_approve)
     @guard_async_effect(logger, "Mediathek-Freigabe", state)
     async def _on_media_approve() -> None:
+        if not await is_state_active_authenticated(state):
+            return
         payload = input.lukb_media_approve()
         if not isinstance(payload, dict):
             return
@@ -244,6 +253,8 @@ def register_media_handlers(
     @reactive.event(input.lukb_media_revoke)
     @guard_async_effect(logger, "Mediathek-Widerruf", state)
     async def _on_media_revoke() -> None:
+        if not await is_state_active_authenticated(state):
+            return
         mid = str(input.lukb_media_revoke() or "").strip()
         if not mid:
             return
@@ -263,14 +274,14 @@ def register_media_handlers(
     @reactive.event(input.lukb_media_insert)
     @guard_async_effect(logger, "Mediathek-Einfügen", state)
     async def _on_media_insert() -> None:
-        if not state.is_authenticated:
+        if not await is_state_active_authenticated(state):
             state.notify("Nicht authentifiziert: Einfügen abgelehnt.", type="warning", duration=4)
             return
         payload = input.lukb_media_insert()
         if not isinstance(payload, dict):
             return
-        target_aid = state.current_article_id.get()
-        if target_aid and not await asyncio.to_thread(state.can_access_article, target_aid, "edit"):
+        target_aid = str(state.current_article_id.get() or "").strip()
+        if not target_aid or not await asyncio.to_thread(state.can_access_article, target_aid, "edit"):
             state.notify("Keine Bearbeitungsberechtigung für diesen Artikel.", type="warning", duration=4)
             return
         aid = str(payload.get("asset_id", "")).strip()
@@ -310,7 +321,7 @@ def register_media_handlers(
     @guard_async_effect(logger, "Mediathek-Sync", state)
     async def _on_sync_block_share() -> None:
         payload = input.lukb_sync_block_share()
-        if not isinstance(payload, dict) or not state.is_authenticated:
+        if not isinstance(payload, dict) or not await is_state_active_authenticated(state):
             return
         block = payload.get("block")
         if not isinstance(block, dict):
@@ -324,6 +335,9 @@ def register_media_handlers(
             block,
             state.current_user_id,
         )
+        if res.get("error"):
+            state.notify(str(res["error"]), type="warning", duration=5)
+            return
         await state.safe_send(
             "lukb_block_share_ack",
             {
@@ -334,10 +348,17 @@ def register_media_handlers(
         )
         if res.get("shared"):
             ch_lbl = "Extern" if res.get("usage_channel") == "external" else "Intern"
-            state.notify(
-                f"In Mediathek geteilt ({ch_lbl}, direkt für alle sichtbar).",
-                type="message",
-                duration=3,
-            )
+            if res.get("approval_status") == "pending":
+                state.notify(
+                    f"In Mediathek geteilt ({ch_lbl} — Freigabe durch Publisher ausstehend).",
+                    type="message",
+                    duration=4,
+                )
+            else:
+                state.notify(
+                    f"In Mediathek geteilt ({ch_lbl}, direkt für alle sichtbar).",
+                    type="message",
+                    duration=3,
+                )
         else:
             state.notify("Mediathek-Freigabe für diesen Block deaktiviert.", type="message", duration=3)

@@ -8,6 +8,7 @@ Connect-Task-Verfolgung, Retry und Rückzug (Etappe 2).
 from __future__ import annotations
 
 import hashlib
+import inspect
 import json
 import logging
 import shutil
@@ -83,6 +84,8 @@ def submit_article_for_review(article_id: str, user_id: str) -> dict[str, Any]:
         row = session.get(ArticleModel, article_id)
         if not row:
             return {"success": False, "error": "Artikel nicht gefunden."}
+        if row.status == "archived":
+            return {"success": False, "error": "Archivierte Artikel können nicht zur Prüfung eingereicht werden."}
 
         doc = _row_to_document(row)
         doc.status = "review"
@@ -91,6 +94,9 @@ def submit_article_for_review(article_id: str, user_id: str) -> dict[str, Any]:
         row.content_hash = compute_article_content_hash(doc)
         row.updated_at = now
         row.updated_by = user_id
+        row.approved_revision_id = None
+        row.approved_by = None
+        row.approved_at = None
 
         doc.version = row.version
         rev = ArticleRevisionModel(
@@ -131,18 +137,27 @@ def approve_article_revision(
     die Kontentrennung zwischen Einreicher/Autor und Freigeber.
     """
     approver = normalize_user_id(user_id)
+    if not approver:
+        return {"success": False, "error": "Ungültiges Freigabe-Konto."}
     now = _utc_now()
     with get_db_session() as session:
         row = session.get(ArticleModel, article_id)
         if not row:
             return {"success": False, "error": "Artikel nicht gefunden."}
+        if row.status == "archived":
+            return {"success": False, "error": "Archivierte Artikel können nicht freigegeben werden."}
         rev = session.get(ArticleRevisionModel, revision_id)
         if not rev or rev.article_id != article_id:
             return {"success": False, "error": f"Revision #{revision_id} nicht gefunden."}
 
         if requires_four_eyes(row.template_id):
-            submitter = normalize_user_id(getattr(row, "submitted_by", None) or rev.saved_by)
-            if submitter and submitter == approver:
+            candidates = {normalize_user_id(rev.saved_by)}
+            if getattr(row, "submitted_revision_id", None) == rev.id:
+                candidates.add(normalize_user_id(getattr(row, "submitted_by", None)))
+            else:
+                candidates.add(normalize_user_id(getattr(row, "updated_by", None)))
+            candidates.discard("")
+            if approver in candidates:
                 return {
                     "success": False,
                     "error": (
@@ -296,11 +311,42 @@ def _load_active_snapshots_for_bundle(
 
 
 def _sync_local_portal_dir(snapshots: list[dict[str, Any]]) -> None:
-    """Aktualisiert `STATIC_PORTAL_DIR` atomar/frisch auf Basis bestätigter Snapshots."""
+    """Aktualisiert `STATIC_PORTAL_DIR` ohne Voll-Löschung (vermeidet 404-Fenster während Auslieferung)."""
     with _PORTAL_PUBLISH_LOCK:
-        if STATIC_PORTAL_DIR.exists():
-            shutil.rmtree(STATIC_PORTAL_DIR, ignore_errors=True)
         build_portal_directory_from_snapshots(STATIC_PORTAL_DIR, snapshots)
+        articles_dir = STATIC_PORTAL_DIR / "articles"
+        if articles_dir.exists():
+            active_slugs = {str(s.get("slug") or "") for s in snapshots if s.get("slug")}
+            for child in articles_dir.iterdir():
+                if child.is_dir() and child.name not in active_slugs:
+                    shutil.rmtree(child, ignore_errors=True)
+
+
+def _persist_job_task_started(job_id: int, bundle_id: str, task_id: str) -> None:
+    """Persistiert bundle_id/task_id sofort nach Deploy-Trigger noch vor dem Polling."""
+    with get_db_session() as session:
+        job = session.get(PublicationJobModel, job_id)
+        if job and job.status != "succeeded":
+            job.connect_bundle_id = bundle_id
+            job.connect_task_id = task_id
+            job.status = "deploying"
+
+
+def _invoke_deploy_bundle(bundle_path: Path, job_id: int) -> dict[str, Any]:
+    """Ruft `deploy_bundle_to_connect` mit Task-Callback auf (kompatibel zu 1-Arg-Test-Stubs)."""
+    try:
+        sig = inspect.signature(deploy_bundle_to_connect)
+        accepts_cb = "on_task_started" in sig.parameters or any(
+            p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values()
+        )
+    except Exception:
+        accepts_cb = False
+    if accepts_cb:
+        return deploy_bundle_to_connect(
+            bundle_path,
+            on_task_started=lambda b_id, t_id: _persist_job_task_started(job_id, b_id, t_id),
+        )
+    return deploy_bundle_to_connect(bundle_path)
 
 
 def _finalize_publish_success(job_id: int) -> dict[str, Any]:
@@ -347,7 +393,10 @@ def _finalize_publish_success(job_id: int) -> dict[str, Any]:
             details={"job_id": job.id, "snapshot_id": snap.id, "revision_id": job.revision_id},
         )
 
-    _sync_local_portal_dir(snapshots_for_local)
+    try:
+        _sync_local_portal_dir(snapshots_for_local)
+    except Exception as exc:
+        logger.exception("Lokaler Portal-Cache-Sync nach Publish #%s fehlgeschlagen: %s", job_id, exc)
     return {
         "success": True,
         "deployed": is_connect_configured(),
@@ -393,7 +442,10 @@ def _finalize_unpublish_success(job_id: int, new_status: str = "draft") -> dict[
             details={"job_id": job.id},
         )
 
-    _sync_local_portal_dir(snapshots_for_local)
+    try:
+        _sync_local_portal_dir(snapshots_for_local)
+    except Exception as exc:
+        logger.exception("Lokaler Portal-Cache-Sync nach Unpublish #%s fehlgeschlagen: %s", job_id, exc)
     return {
         "success": True,
         "deployed": is_connect_configured(),
@@ -578,7 +630,7 @@ def _run_publish_job_internal(job_id: int) -> dict[str, Any]:
             if not is_connect_configured():
                 return _finalize_publish_success(job_id)
 
-            deploy_res = deploy_bundle_to_connect(bundle_path)
+            deploy_res = _invoke_deploy_bundle(bundle_path, job_id)
 
         return _handle_connect_deploy_result(job_id, deploy_res, action="publish")
     except Exception as exc:
@@ -613,16 +665,40 @@ def execute_publish_job(
         row = session.get(ArticleModel, article_id)
         if not row:
             return {"success": False, "error": f"Artikel {article_id} nicht gefunden."}
+        if row.status == "archived":
+            return {"success": False, "error": f"Archivierter Artikel {article_id} kann nicht publiziert werden."}
 
         target_rev_id = revision_id or getattr(row, "approved_revision_id", None)
+        if revision_id is None and target_rev_id is not None:
+            approved_rev = session.get(ArticleRevisionModel, target_rev_id)
+            if approved_rev is None or approved_rev.article_id != article_id:
+                target_rev_id = None
+            else:
+                try:
+                    approved_doc = ArticleDocument.model_validate_json(approved_rev.snapshot_json)
+                    current_doc = _row_to_document(row)
+                    if compute_article_content_hash(approved_doc) != compute_article_content_hash(current_doc):
+                        if requires_four_eyes(row.template_id):
+                            return {
+                                "success": False,
+                                "error": (
+                                    "Der Entwurf wurde nach der Freigabe geändert. "
+                                    "Bitte erneut einreichen und durch ein zweites Konto freigeben."
+                                ),
+                            }
+                        target_rev_id = None
+                except Exception:
+                    pass
+
         if target_rev_id is None:
             # Falls direkt publiziert wird: aktuelle Version als Revision sichern
             doc = _row_to_document(row)
+            author_uid = normalize_user_id(getattr(row, "updated_by", None)) or uid
             rev = ArticleRevisionModel(
                 article_id=article_id,
                 snapshot_json=doc.model_dump_json(),
                 saved_at=_utc_now(),
-                saved_by=uid,
+                saved_by=author_uid,
                 note=change_note or "Publikations-Revision",
             )
             session.add(rev)
@@ -640,10 +716,15 @@ def execute_publish_job(
 
         # Vier-Augen-Prüfung auch bei direkter Publikation durchsetzen
         if requires_four_eyes(row.template_id):
+            if not uid:
+                return {"success": False, "error": "Vier-Augen-Regel erfordert ein authentifiziertes Konto."}
             approved_by = normalize_user_id(getattr(row, "approved_by", None))
-            submitter = normalize_user_id(getattr(row, "submitted_by", None) or rev.saved_by)
+            submitter_candidates = {normalize_user_id(rev.saved_by)}
+            if getattr(row, "submitted_revision_id", None) == target_rev_id:
+                submitter_candidates.add(normalize_user_id(getattr(row, "submitted_by", None)))
+            submitter_candidates.discard("")
             if getattr(row, "approved_revision_id", None) != target_rev_id:
-                if submitter and submitter == uid:
+                if uid in submitter_candidates:
                     return {
                         "success": False,
                         "error": (
@@ -654,7 +735,7 @@ def execute_publish_job(
                 row.approved_revision_id = target_rev_id
                 row.approved_by = uid
                 row.approved_at = _utc_now()
-            elif approved_by and submitter and approved_by == submitter:
+            elif approved_by and approved_by in submitter_candidates:
                 return {
                     "success": False,
                     "error": f"Vier-Augen-Regel verletzt: Einreicher und Freigeber sind identisch ({approved_by}).",
@@ -695,7 +776,7 @@ def _run_unpublish_job_internal(job_id: int, *, new_status: str = "draft") -> di
             if not is_connect_configured():
                 return _finalize_unpublish_success(job_id, new_status=new_status)
 
-            deploy_res = deploy_bundle_to_connect(bundle_path)
+            deploy_res = _invoke_deploy_bundle(bundle_path, job_id)
 
         return _handle_connect_deploy_result(
             job_id,
@@ -790,6 +871,31 @@ def retry_publication_job(job_id: int, user_id: str) -> dict[str, Any]:
         if active is not None:
             return {"success": False, "error": f"Für '{job.target_channel}' läuft bereits Auftrag #{active.id}."}
 
+        if job.action == "publish":
+            art = session.get(ArticleModel, job.article_id)
+            if not art:
+                return {"success": False, "error": "Artikel für Wiederholung nicht gefunden."}
+            if art.status == "archived":
+                return {"success": False, "error": "Archivierte Artikel können nicht erneut publiziert werden."}
+            rev = session.get(ArticleRevisionModel, job.revision_id) if job.revision_id else None
+            if not rev or rev.article_id != job.article_id:
+                return {"success": False, "error": "Zugehörige Revision für Wiederholung nicht gefunden."}
+            rev_doc = ArticleDocument.model_validate_json(rev.snapshot_json)
+            media_check = validate_article_media_for_channel(rev_doc, target_channel=job.target_channel)
+            if not media_check["valid"]:
+                return {"success": False, "error": " ".join(media_check["errors"])}
+            if requires_four_eyes(art.template_id):
+                approved_by = normalize_user_id(getattr(art, "approved_by", None) or uid)
+                submitter_candidates = {normalize_user_id(rev.saved_by)}
+                if getattr(art, "submitted_revision_id", None) == rev.id:
+                    submitter_candidates.add(normalize_user_id(getattr(art, "submitted_by", None)))
+                submitter_candidates.discard("")
+                if not approved_by or approved_by in submitter_candidates:
+                    return {
+                        "success": False,
+                        "error": f"Vier-Augen-Regel verletzt: Revision #{rev.id} besitzt keine gültige Zweitfreigabe.",
+                    }
+
         job.attempt = int(job.attempt or 1) + 1
         job.status = "pending"
         job.error_message = None
@@ -803,6 +909,30 @@ def retry_publication_job(job_id: int, user_id: str) -> dict[str, Any]:
         return _run_unpublish_job_internal(job_id)
 
     return _run_publish_job_internal(job_id)
+
+
+def cancel_stuck_publication_job(job_id: int, user_id: str) -> dict[str, Any]:
+    """Bricht einen im Status `unknown` oder transient feststeckenden Auftrag administrativ ab."""
+    uid = normalize_user_id(user_id) or str(user_id)
+    now = _utc_now()
+    with get_db_session() as session:
+        job = session.get(PublicationJobModel, job_id)
+        if not job:
+            return {"success": False, "error": "Auftrag nicht gefunden."}
+        if job.status not in ACTIVE_JOB_STATUSES:
+            return {"success": False, "error": f"Auftrag #{job_id} ist bereits abgeschlossen ({job.status})."}
+        prev_status = job.status
+        job.status = "failed"
+        job.error_message = f"Administrativ abgebrochen durch {uid} (vorheriger Status: {prev_status})."
+        job.completed_at = now
+        record_audit_log(
+            session,
+            actor_user=uid,
+            action="publication_job_cancelled",
+            article_id=job.article_id,
+            details={"job_id": job.id, "previous_status": prev_status},
+        )
+    return {"success": True, "job_id": job_id, "previous_status": prev_status}
 
 
 def list_publication_jobs(limit: int = 40) -> list[dict[str, Any]]:
@@ -839,16 +969,42 @@ def get_admin_publication_overview() -> list[dict[str, Any]]:
     Hinweis auf neuere Entwürfe (via content_hash) und jüngsten Auftrag.
     """
     with get_db_session() as session:
-        articles = session.scalars(
-            select(ArticleModel).where(ArticleModel.status != "archived").order_by(desc(ArticleModel.updated_at))
+        articles = session.execute(
+            select(
+                ArticleModel.id,
+                ArticleModel.title,
+                ArticleModel.version,
+                ArticleModel.status,
+                ArticleModel.submitted_revision_id,
+                ArticleModel.approved_revision_id,
+                ArticleModel.live_snapshot_id,
+                ArticleModel.content_hash,
+            )
+            .where(ArticleModel.status != "archived")
+            .order_by(desc(ArticleModel.updated_at))
         ).all()
-        snaps = session.scalars(
-            select(PublishedSnapshotModel).where(PublishedSnapshotModel.is_active == True)
+        snaps = session.execute(
+            select(
+                PublishedSnapshotModel.id,
+                PublishedSnapshotModel.article_id,
+                PublishedSnapshotModel.version,
+                PublishedSnapshotModel.content_hash,
+            ).where(PublishedSnapshotModel.is_active == True)
         ).all()
         live_by_aid = {s.article_id: s for s in snaps}
 
-        jobs = session.scalars(select(PublicationJobModel).order_by(desc(PublicationJobModel.id))).all()
-        latest_job_by_aid: dict[str, PublicationJobModel] = {}
+        jobs = session.execute(
+            select(
+                PublicationJobModel.id,
+                PublicationJobModel.article_id,
+                PublicationJobModel.status,
+                PublicationJobModel.action,
+                PublicationJobModel.error_message,
+            )
+            .order_by(desc(PublicationJobModel.id))
+            .limit(500)
+        ).all()
+        latest_job_by_aid: dict[str, Any] = {}
         for j in jobs:
             if j.article_id not in latest_job_by_aid:
                 latest_job_by_aid[j.article_id] = j
@@ -857,9 +1013,13 @@ def get_admin_publication_overview() -> list[dict[str, Any]]:
         for a in articles:
             live_snap = live_by_aid.get(a.id)
             j = latest_job_by_aid.get(a.id)
-            art_hash = getattr(a, "content_hash", None) or compute_article_content_hash(_row_to_document(a))
+            art_hash = a.content_hash
+            if not art_hash and live_snap and live_snap.content_hash:
+                full_row = session.get(ArticleModel, a.id)
+                if full_row is not None:
+                    art_hash = compute_article_content_hash(_row_to_document(full_row))
             has_newer_draft = bool(
-                live_snap and live_snap.content_hash and art_hash != live_snap.content_hash
+                live_snap and live_snap.content_hash and art_hash and art_hash != live_snap.content_hash
             )
             res.append(
                 {
@@ -867,9 +1027,9 @@ def get_admin_publication_overview() -> list[dict[str, Any]]:
                     "title": a.title,
                     "draft_version": int(a.version or 1),
                     "status": a.status,
-                    "submitted_revision_id": getattr(a, "submitted_revision_id", None),
-                    "approved_revision_id": getattr(a, "approved_revision_id", None),
-                    "live_snapshot_id": getattr(a, "live_snapshot_id", None) or (live_snap.id if live_snap else None),
+                    "submitted_revision_id": a.submitted_revision_id,
+                    "approved_revision_id": a.approved_revision_id,
+                    "live_snapshot_id": a.live_snapshot_id or (live_snap.id if live_snap else None),
                     "live_version": live_snap.version if live_snap else None,
                     "has_newer_draft": has_newer_draft,
                     "latest_job_id": j.id if j else None,

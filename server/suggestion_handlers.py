@@ -44,6 +44,40 @@ def register_suggestion_handlers(
 ) -> None:
     """Registriert alle Event-Handler für Änderungsvorschläge an der Session."""
 
+    async def _finalize_suggestion_decision_ui(
+        updated_doc: ArticleDocument,
+        *,
+        apply_sync: bool,
+        notify_msg: str,
+        notify_duration: int = 3,
+    ) -> None:
+        state.current_doc.set(updated_doc)
+        if apply_sync:
+            assets_map = await asyncio.to_thread(collect_article_assets_map, updated_doc)
+            pub_sync = (
+                await asyncio.to_thread(get_published_sync_status, updated_doc.id)
+                if updated_doc.status == "published"
+                else None
+            )
+            await broadcast_article_sync(
+                article_id=updated_doc.id,
+                doc=updated_doc,
+                sender_session_id=state.session_id,
+                author_name=state.current_user,
+                include_sender=True,
+                assets_map=assets_map,
+                publish_sync=pub_sync,
+            )
+            pdf_b64, web_html = await state.send_active_preview(updated_doc, respect_auto_preview=True)
+            await broadcast_preview_to_coauthors(
+                state.session_id,
+                updated_doc,
+                pre_rendered_pdf_base64=pdf_b64,
+                pre_rendered_html=web_html,
+            )
+        await broadcast_suggestions_update(updated_doc.id, updated_doc)
+        ui.notification_show(notify_msg, type="message", duration=notify_duration)
+
     @reactive.effect
     @reactive.event(input.lukb_set_edit_mode)
     @guard_async_effect(logger, "Bearbeitungsmodus wechseln", state)
@@ -82,6 +116,9 @@ def register_suggestion_handlers(
 
         proposed_doc = ArticleDocument.model_validate(payload["article"])
         aid = proposed_doc.id
+        active_aid = state.current_article_id.get()
+        if active_aid and aid != active_aid:
+            return
         if not await asyncio.to_thread(state.can_access_article, aid, "suggest"):
             state.notify("Keine Berechtigung zum Erstellen von Änderungsvorschlägen.", type="warning", duration=4)
             return
@@ -135,6 +172,8 @@ def register_suggestion_handlers(
         if not isinstance(payload, dict):
             return
         aid = state.current_article_id.get()
+        if payload.get("article_id") and str(payload["article_id"]) != aid:
+            return
         sug_id = payload.get("suggestion_id")
         if not aid or not sug_id:
             return
@@ -171,6 +210,8 @@ def register_suggestion_handlers(
         if not isinstance(payload, dict):
             return
         aid = state.current_article_id.get()
+        if payload.get("article_id") and str(payload["article_id"]) != aid:
+            return
         sug_id = payload.get("suggestion_id")
         target_key = str(payload.get("target_key") or "").strip()
         decision = str(payload.get("decision") or "").strip()
@@ -204,38 +245,11 @@ def register_suggestion_handlers(
             state.notify(str(exc), type="warning", duration=5)
             return
 
-        updated_doc: ArticleDocument = res["doc"]
-        state.current_doc.set(updated_doc)
-
-        if decision == "accept":
-            assets_map = await asyncio.to_thread(collect_article_assets_map, updated_doc)
-            pub_sync = (
-                await asyncio.to_thread(get_published_sync_status, updated_doc.id)
-                if updated_doc.status == "published"
-                else None
-            )
-            await broadcast_article_sync(
-                article_id=updated_doc.id,
-                doc=updated_doc,
-                sender_session_id=state.session_id,
-                author_name=state.current_user,
-                include_sender=True,
-                assets_map=assets_map,
-                publish_sync=pub_sync,
-            )
-            pdf_b64, web_html = await state.send_active_preview(updated_doc, respect_auto_preview=True)
-            await broadcast_preview_to_coauthors(
-                state.session_id,
-                updated_doc,
-                pre_rendered_pdf_base64=pdf_b64,
-                pre_rendered_html=web_html,
-            )
-
-        await broadcast_suggestions_update(updated_doc.id, updated_doc)
-        ui.notification_show(
-            "Änderung übernommen." if decision == "accept" else "Änderung abgelehnt.",
-            type="message",
-            duration=3,
+        await _finalize_suggestion_decision_ui(
+            res["doc"],
+            apply_sync=(decision == "accept"),
+            notify_msg="Änderung übernommen." if decision == "accept" else "Änderung abgelehnt.",
+            notify_duration=3,
         )
 
     @reactive.effect
@@ -246,6 +260,8 @@ def register_suggestion_handlers(
         if not isinstance(payload, dict):
             return
         aid = state.current_article_id.get()
+        if payload.get("article_id") and str(payload["article_id"]) != aid:
+            return
         sug_id = payload.get("suggestion_id")
         decision = str(payload.get("decision") or "").strip()
         force_overwrite = bool(payload.get("force_overwrite", False))
@@ -277,38 +293,13 @@ def register_suggestion_handlers(
             state.notify(str(exc), type="warning", duration=5)
             return
 
-        updated_doc: ArticleDocument = res["doc"]
-        state.current_doc.set(updated_doc)
-
-        if decision == "accept_all":
-            assets_map = await asyncio.to_thread(collect_article_assets_map, updated_doc)
-            pub_sync = (
-                await asyncio.to_thread(get_published_sync_status, updated_doc.id)
-                if updated_doc.status == "published"
-                else None
-            )
-            await broadcast_article_sync(
-                article_id=updated_doc.id,
-                doc=updated_doc,
-                sender_session_id=state.session_id,
-                author_name=state.current_user,
-                include_sender=True,
-                assets_map=assets_map,
-                publish_sync=pub_sync,
-            )
-            pdf_b64, web_html = await state.send_active_preview(updated_doc, respect_auto_preview=True)
-            await broadcast_preview_to_coauthors(
-                state.session_id,
-                updated_doc,
-                pre_rendered_pdf_base64=pdf_b64,
-                pre_rendered_html=web_html,
-            )
-
-        await broadcast_suggestions_update(updated_doc.id, updated_doc)
-        ui.notification_show(
-            "Alle Änderungen des Vorschlags übernommen." if decision == "accept_all" else "Alle Änderungen abgelehnt.",
-            type="message",
-            duration=4,
+        await _finalize_suggestion_decision_ui(
+            res["doc"],
+            apply_sync=(decision == "accept_all"),
+            notify_msg=(
+                "Alle Änderungen des Vorschlags übernommen." if decision == "accept_all" else "Alle Änderungen abgelehnt."
+            ),
+            notify_duration=4,
         )
 
     @reactive.effect
@@ -319,7 +310,7 @@ def register_suggestion_handlers(
         if not isinstance(payload, dict):
             return
         aid = state.current_article_id.get()
-        if not aid:
+        if not aid or (payload.get("article_id") and str(payload["article_id"]) != aid):
             return
         enabled = bool(payload.get("enabled", False))
         sug_id = payload.get("suggestion_id")
@@ -327,12 +318,16 @@ def register_suggestion_handlers(
 
         target_doc: ArticleDocument | None = None
         if enabled and sug_id:
-            target_doc = await asyncio.to_thread(
-                build_suggestion_preview_doc,
-                aid,
-                int(sug_id),
-                state.current_user_id,
-            )
+            try:
+                target_doc = await asyncio.to_thread(
+                    build_suggestion_preview_doc,
+                    aid,
+                    int(sug_id),
+                    state.current_user_id,
+                )
+            except PermissionError as exc:
+                state.notify(str(exc), type="warning", duration=5)
+                return
         if target_doc is None:
             target_doc = state.current_doc.get() or await asyncio.to_thread(get_article, aid)
         if target_doc is not None:

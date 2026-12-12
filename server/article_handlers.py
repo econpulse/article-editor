@@ -20,7 +20,7 @@ from database.repository import (
     restore_article,
 )
 from server.collab import broadcast_article_list_to_all
-from server.state import SessionState, guard_async_effect
+from server.state import SessionState, guard_async_effect, is_state_active_authenticated
 
 logger = logging.getLogger("lukb_cms.article_handlers")
 
@@ -63,7 +63,7 @@ def register_article_handlers(
     @reactive.event(input.btn_new_article)
     @guard_async_effect(logger, "Neue Publikation", state)
     async def _on_new_article() -> None:
-        if not state.is_authenticated:
+        if not await is_state_active_authenticated(state):
             ui.notification_show("Nicht authentifiziert: Bitte melden Sie sich an.", type="warning", duration=5)
             return
         new_doc = await asyncio.to_thread(create_new_article, user=state.current_user)
@@ -77,7 +77,7 @@ def register_article_handlers(
     @guard_async_effect(logger, "Artikel duplizieren", state)
     async def _on_duplicate_article() -> None:
         aid = state.current_article_id.get()
-        if not aid or not state.is_authenticated:
+        if not aid or not await is_state_active_authenticated(state):
             return
         if not await asyncio.to_thread(state.can_access_article, aid, "read"):
             ui.notification_show("Keine Berechtigung zum Duplizieren dieses Artikels.", type="warning", duration=5)
@@ -99,7 +99,9 @@ def register_article_handlers(
             return
 
         user = state.current_user
-        if not can_delete(user):
+        if not await asyncio.to_thread(can_delete, user) or not await asyncio.to_thread(
+            state.can_access_article, aid, "edit", allow_admin_override=True
+        ):
             ui.notification_show(
                 f"Keine Berechtigung: Benutzer '{user}' darf keine Publikationen löschen / archivieren.",
                 type="warning",
@@ -183,7 +185,7 @@ def register_article_handlers(
     async def _on_confirm_delete_article() -> None:
         ui.modal_remove()
         user = state.current_user
-        if not can_delete(user):
+        if not await asyncio.to_thread(can_delete, user):
             ui.notification_show(
                 f"Keine Berechtigung: Benutzer '{user}' darf keine Publikationen löschen / archivieren.",
                 type="warning",
@@ -193,8 +195,16 @@ def register_article_handlers(
         aid = state.current_article_id.get()
         if not aid:
             return
-        if not await asyncio.to_thread(state.can_access_article, aid, "read", allow_admin_override=True):
+        if not await asyncio.to_thread(state.can_access_article, aid, "edit", allow_admin_override=True):
             ui.notification_show("Keine Berechtigung für diesen Artikel.", type="warning", duration=5)
+            return
+        total_articles = await asyncio.to_thread(count_articles)
+        if total_articles <= 1:
+            ui.notification_show(
+                "Der letzte verbleibende Artikel kann nicht gelöscht werden.",
+                type="warning",
+                duration=4,
+            )
             return
         await asyncio.to_thread(delete_article, aid, user=user, force=True)
         next_id = await asyncio.to_thread(get_first_article_id, user_id=state.current_user_id)
@@ -242,7 +252,7 @@ def register_article_handlers(
         action = payload.get("action", "")
         target_id = payload.get("id", "")
         if action == "create":
-            if not state.is_authenticated:
+            if not await is_state_active_authenticated(state):
                 ui.notification_show("Nicht authentifiziert: Bitte melden Sie sich an.", type="warning", duration=5)
                 return
             new_doc = await asyncio.to_thread(create_new_article, user=state.current_user)
@@ -250,7 +260,9 @@ def register_article_handlers(
             await broadcast_article_list_to_all(exclude_session_id=state.session_id)
             ui.notification_show("Neue Publikation wurde angelegt.", type="message", duration=3)
         elif action == "duplicate" and target_id:
-            if not state.is_authenticated or not await asyncio.to_thread(state.can_access_article, target_id, "read"):
+            if not await is_state_active_authenticated(state) or not await asyncio.to_thread(
+                state.can_access_article, target_id, "read"
+            ):
                 ui.notification_show("Keine Berechtigung zum Duplizieren dieses Artikels.", type="warning", duration=5)
                 return
             dup_doc = await asyncio.to_thread(duplicate_article, target_id, user=state.current_user)
@@ -260,8 +272,8 @@ def register_article_handlers(
                 ui.notification_show("Publikation wurde dupliziert.", type="message", duration=3)
         elif action == "delete" and target_id:
             user = state.current_user
-            if not can_delete(user) or not await asyncio.to_thread(
-                state.can_access_article, target_id, "read", allow_admin_override=True
+            if not await asyncio.to_thread(can_delete, user) or not await asyncio.to_thread(
+                state.can_access_article, target_id, "edit", allow_admin_override=True
             ):
                 ui.notification_show("Nur Administratoren oder Senior Editoren dürfen Publikationen löschen.", type="warning", duration=5)
                 return

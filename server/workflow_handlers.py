@@ -10,7 +10,7 @@ import logging
 from shiny import Inputs, Outputs, Session, reactive, ui
 
 from config import can_publish
-from database.repository import get_published_sync_status
+from database.repository import get_article, get_published_sync_status
 from server.collab import broadcast_article_list_to_all, broadcast_article_sync
 from server.state import SessionState, guard_async_effect
 from services.publication_service import (
@@ -86,6 +86,7 @@ def register_workflow_handlers(
     # Statisches Content-Portal: Publizieren (mit Rollenprüfung)
     @reactive.effect
     @reactive.event(input.lukb_publish_portal)
+    @guard_async_effect(logger, "Auf Portal publizieren", state)
     async def _on_publish_portal() -> None:
         doc = state.current_doc.get()
         if not doc:
@@ -94,7 +95,7 @@ def register_workflow_handlers(
             ui.notification_show("Keine Bearbeitungsberechtigung für diesen Artikel.", type="warning", duration=5)
             return
         user = state.current_user
-        if not can_publish(user) or not await asyncio.to_thread(
+        if not await asyncio.to_thread(can_publish, user) or not await asyncio.to_thread(
             state.can_access_article, doc.id, "read", allow_admin_override=True
         ):
             ui.notification_show(
@@ -107,13 +108,15 @@ def register_workflow_handlers(
             res = await asyncio.to_thread(execute_publish_job, doc.id, state.current_user_id)
             if res.get("success"):
                 doc.status = "published"
-                state.current_doc.set(doc)
-                pub_sync = await asyncio.to_thread(get_published_sync_status, doc.id)
-                await state.send_article_list(doc.id)
+                fresh_doc = await asyncio.to_thread(get_article, doc.id)
+                synced_doc = fresh_doc if (fresh_doc is not None and fresh_doc.status == "published") else doc
+                state.current_doc.set(synced_doc)
+                pub_sync = await asyncio.to_thread(get_published_sync_status, synced_doc.id)
+                await state.send_article_list(synced_doc.id)
                 await broadcast_article_list_to_all(exclude_session_id=state.session_id)
                 await broadcast_article_sync(
-                    article_id=doc.id,
-                    doc=doc,
+                    article_id=synced_doc.id,
+                    doc=synced_doc,
                     sender_session_id=state.session_id,
                     author_name=user,
                     include_sender=True,
@@ -133,6 +136,7 @@ def register_workflow_handlers(
     # Sicherheitsabfrage für "Vom Portal zurückziehen"
     @reactive.effect
     @reactive.event(input.lukb_unpublish_portal)
+    @guard_async_effect(logger, "Publikation zurückziehen", state)
     async def _on_unpublish_portal() -> None:
         doc = state.current_doc.get()
         if not doc:
@@ -141,7 +145,7 @@ def register_workflow_handlers(
             ui.notification_show("Keine Bearbeitungsberechtigung für diesen Artikel.", type="warning", duration=5)
             return
         user = state.current_user
-        if not can_publish(user) or not await asyncio.to_thread(
+        if not await asyncio.to_thread(can_publish, user) or not await asyncio.to_thread(
             state.can_access_article, doc.id, "read", allow_admin_override=True
         ):
             ui.notification_show(
@@ -185,6 +189,7 @@ def register_workflow_handlers(
     # Bestätigung des Zurückziehens ausführen
     @reactive.effect
     @reactive.event(input.btn_confirm_unpublish)
+    @guard_async_effect(logger, "Rückzug bestätigen", state)
     async def _on_confirm_unpublish() -> None:
         ui.modal_remove()
         doc = state.current_doc.get()
@@ -194,7 +199,7 @@ def register_workflow_handlers(
             ui.notification_show("Keine Bearbeitungsberechtigung für diesen Artikel.", type="warning", duration=5)
             return
         user = state.current_user
-        if not can_publish(user) or not await asyncio.to_thread(
+        if not await asyncio.to_thread(can_publish, user) or not await asyncio.to_thread(
             state.can_access_article, doc.id, "read", allow_admin_override=True
         ):
             ui.notification_show(
@@ -212,13 +217,15 @@ def register_workflow_handlers(
             )
             if res.get("success"):
                 doc.status = "draft"
-                state.current_doc.set(doc)
-                pub_sync = await asyncio.to_thread(get_published_sync_status, doc.id)
-                await state.send_article_list(doc.id)
+                fresh_doc = await asyncio.to_thread(get_article, doc.id)
+                synced_doc = fresh_doc if (fresh_doc is not None and fresh_doc.status == "draft") else doc
+                state.current_doc.set(synced_doc)
+                pub_sync = await asyncio.to_thread(get_published_sync_status, synced_doc.id)
+                await state.send_article_list(synced_doc.id)
                 await broadcast_article_list_to_all(exclude_session_id=state.session_id)
                 await broadcast_article_sync(
-                    article_id=doc.id,
-                    doc=doc,
+                    article_id=synced_doc.id,
+                    doc=synced_doc,
                     sender_session_id=state.session_id,
                     author_name=user,
                     include_sender=True,

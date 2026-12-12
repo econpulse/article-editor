@@ -12,13 +12,17 @@ import logging
 from datetime import datetime, timezone
 from typing import Any
 
-from sqlalchemy import desc, select
+from sqlalchemy import desc, select, update
 
 from config import normalize_user_id
 from database.connection import get_db_session
-from database.models import ArticleModel, ArticleSuggestionModel
+from database.models import ArticleModel, ArticleRevisionModel, ArticleSuggestionModel
 from database.permissions import check_article_permission, record_audit_log
-from database.repository import _row_to_document, save_article
+from database.repository import (
+    ConcurrentModificationError,
+    _row_to_document,
+    compute_article_content_hash,
+)
 from schemas.article import ArticleDocument
 from services.suggestion_diff import (
     SuggestionConflictError,
@@ -211,7 +215,7 @@ def list_article_suggestions_for_user(
 def get_own_open_suggestion_doc(article_id: str, user_id: str) -> dict[str, Any] | None:
     """Lädt den eigenen offenen Vorschlags-Entwurf eines Benutzers (falls vorhanden)."""
     uid = normalize_user_id(user_id)
-    if not article_id or not uid:
+    if not article_id or not uid or not check_article_permission(article_id, uid, "read"):
         return None
     with get_db_session() as session:
         row = session.scalars(
@@ -238,6 +242,8 @@ def withdraw_article_suggestion(article_id: str, suggestion_id: int, actor_user_
     uid = normalize_user_id(actor_user_id)
     if not article_id or not suggestion_id or not uid:
         return False
+    if not check_article_permission(article_id, uid, "read"):
+        raise PermissionError("Keine Berechtigung für diesen Artikel.")
     with get_db_session() as session:
         row = session.get(ArticleSuggestionModel, int(suggestion_id))
         if not row or row.article_id != article_id:
@@ -276,9 +282,86 @@ def _finalize_suggestion_status(
     elif statuses == {"rejected"}:
         row.status = "rejected"
     else:
-        row.status = "partially_resolved" if statuses else "accepted"
+        row.status = "partially_accepted" if statuses else "accepted"
     row.resolved_at = _utc_now()
     row.resolved_by = actor_user_id
+
+
+def _apply_article_update_in_session(
+    session,
+    art_row: ArticleModel,
+    working_doc: ArticleDocument,
+    *,
+    actor_label: str,
+    create_revision: bool = False,
+    revision_note: str = "",
+) -> ArticleDocument:
+    """Aktualisiert ArticleModel atomar innerhalb der offenen Transaktion per OCC (`WHERE version == db_version`)."""
+    now = _utc_now()
+    db_version = int(getattr(art_row, "version", 1) or 1)
+    working_doc.status = (
+        art_row.status
+        if art_row.status in ("draft", "review", "published", "archived")
+        else "draft"
+    )
+    new_version = db_version + 1
+    authors_serialized = json.dumps([a.model_dump() for a in working_doc.metadata.authors], ensure_ascii=False)
+    tags_serialized = json.dumps(
+        [str(t).strip() for t in (working_doc.metadata.tags or []) if str(t).strip()],
+        ensure_ascii=False,
+    )
+    blocks_serialized = json.dumps(working_doc.blocks, ensure_ascii=False)
+    new_hash = compute_article_content_hash(working_doc)
+    old_hash = getattr(art_row, "content_hash", None) or compute_article_content_hash(_row_to_document(art_row))
+
+    update_values: dict[str, Any] = {
+        "title": working_doc.metadata.title,
+        "subtitle": working_doc.metadata.subtitle,
+        "lead": working_doc.metadata.lead,
+        "category": working_doc.metadata.category,
+        "header_series": working_doc.metadata.header_series or "Investment Office News",
+        "publication_date": working_doc.metadata.publication_date,
+        "authors_json": authors_serialized,
+        "tags_json": tags_serialized,
+        "disclaimer": working_doc.metadata.disclaimer,
+        "template_id": working_doc.template_id,
+        "status": working_doc.status,
+        "version": new_version,
+        "blocks_json": blocks_serialized,
+        "content_hash": new_hash,
+        "updated_at": now,
+        "updated_by": actor_label,
+    }
+    if new_hash != old_hash:
+        update_values["approved_revision_id"] = None
+        update_values["approved_by"] = None
+        update_values["approved_at"] = None
+        if working_doc.status != "review":
+            update_values["submitted_revision_id"] = None
+            update_values["submitted_by"] = None
+
+    upd_res = session.execute(
+        update(ArticleModel)
+        .where(ArticleModel.id == working_doc.id, ArticleModel.version == db_version)
+        .values(**update_values)
+    )
+    if upd_res.rowcount == 0:
+        raise ConcurrentModificationError(
+            f"Artikel {working_doc.id} wurde parallel geändert. Bitte erneut versuchen."
+        )
+    working_doc.version = new_version
+    session.expire(art_row)
+    if create_revision:
+        session.add(
+            ArticleRevisionModel(
+                article_id=working_doc.id,
+                snapshot_json=json.dumps(working_doc.model_dump(), ensure_ascii=False),
+                saved_at=now,
+                saved_by=actor_label,
+                note=revision_note or "Vorschlag übernommen",
+            )
+        )
+    return working_doc
 
 
 def decide_suggestion_item(
@@ -293,7 +376,7 @@ def decide_suggestion_item(
 ) -> dict[str, Any]:
     """
     Nimmt eine einzelne Änderung (`meta:<field>`, `block:<id>`, `order`, `template_id`) an oder lehnt sie ab.
-    Erfordert zwingend `edit`-Berechtigung auf dem Artikel.
+    Erfordert zwingend `edit`-Berechtigung auf dem Artikel und läuft atomar in einer Transaktion.
     """
     uid = normalize_user_id(actor_user_id)
     if decision not in ("accept", "reject"):
@@ -306,6 +389,8 @@ def decide_suggestion_item(
         row = session.get(ArticleSuggestionModel, int(suggestion_id))
         if not row or row.article_id != article_id:
             raise ValueError("Änderungsvorschlag wurde nicht gefunden.")
+        if row.status not in ("open", "partially_resolved"):
+            raise ValueError(f"Dieser Änderungsvorschlag ist bereits abgeschlossen ({row.status}).")
         art_row = session.get(ArticleModel, article_id)
         if not art_row:
             raise ValueError("Artikel existiert nicht.")
@@ -323,26 +408,12 @@ def decide_suggestion_item(
                 target_key,
                 force_overwrite=force_overwrite,
             )
-
-    # Artikel ausserhalb der ersten Session sauber über save_article (inkl. OCC & Hash) persistieren
-    if decision == "accept" and updated_article_doc is not None:
-        save_res = save_article(
-            doc=updated_article_doc,
-            user=actor_display_name or uid,
-            create_revision=False,
-            preserve_db_status=True,
-        )
-        updated_article_doc = save_res.get("doc_obj") or updated_article_doc
-
-    with get_db_session() as session:
-        row = session.get(ArticleSuggestionModel, int(suggestion_id))
-        art_row = session.get(ArticleModel, article_id)
-        if not row or not art_row:
-            raise ValueError("Datensatz nach Aktualisierung nicht mehr verfügbar.")
-        current_doc = _row_to_document(art_row)
-        base_doc = ArticleDocument.model_validate_json(row.base_snapshot_json)
-        proposed_doc = ArticleDocument.model_validate_json(row.proposed_snapshot_json)
-        decisions = _load_decisions(row.decisions_json)
+            current_doc = _apply_article_update_in_session(
+                session,
+                art_row,
+                updated_article_doc,
+                actor_label=actor_display_name or uid,
+            )
 
         decisions[target_key] = {
             "status": "accepted" if decision == "accept" else "rejected",
@@ -363,10 +434,19 @@ def decide_suggestion_item(
             article_id=article_id,
             details={"suggestion_id": row.id, "target_key": target_key},
         )
-        return {
+        result = {
             "doc": current_doc,
             "suggestion": _serialize_suggestion_row(row, current_doc, uid),
         }
+
+    if decision == "accept" and updated_article_doc is not None:
+        try:
+            from services.media_library import sync_article_media_usages
+
+            sync_article_media_usages(updated_article_doc)
+        except Exception:
+            pass
+    return result
 
 
 def decide_suggestion_all(
@@ -378,18 +458,21 @@ def decide_suggestion_all(
     *,
     force_overwrite: bool = False,
 ) -> dict[str, Any]:
-    """Nimmt alle offenen Punkte eines Vorschlags an oder lehnt sie komplett ab."""
+    """Nimmt alle offenen Punkte eines Vorschlags an oder lehnt sie komplett ab (atomar)."""
     uid = normalize_user_id(actor_user_id)
     if decision not in ("accept_all", "reject_all"):
         raise ValueError("Entscheidung muss 'accept_all' oder 'reject_all' sein.")
     if not check_article_permission(article_id, uid, "edit"):
         raise PermissionError("Nur Owner oder Editoren dürfen Änderungsvorschläge annehmen oder ablehnen.")
 
+    working_doc: ArticleDocument | None = None
     with get_db_session() as session:
         row = session.get(ArticleSuggestionModel, int(suggestion_id))
         art_row = session.get(ArticleModel, article_id)
         if not row or row.article_id != article_id or not art_row:
             raise ValueError("Änderungsvorschlag oder Artikel nicht gefunden.")
+        if row.status not in ("open", "partially_resolved"):
+            raise ValueError(f"Dieser Änderungsvorschlag ist bereits abgeschlossen ({row.status}).")
         current_doc = _row_to_document(art_row)
         base_doc = ArticleDocument.model_validate_json(row.base_snapshot_json)
         proposed_doc = ArticleDocument.model_validate_json(row.proposed_snapshot_json)
@@ -397,34 +480,25 @@ def decide_suggestion_all(
         diff = compute_suggestion_diff(base_doc, proposed_doc, current_doc, decisions=decisions)
         open_items = diff["items"]
 
-    working_doc = current_doc
-    applied_keys: list[str] = []
-    if decision == "accept_all" and open_items:
-        for it in open_items:
-            working_doc = apply_suggestion_item(
+        if decision == "accept_all" and open_items:
+            working_doc = current_doc
+            for it in open_items:
+                working_doc = apply_suggestion_item(
+                    working_doc,
+                    base_doc,
+                    proposed_doc,
+                    it["key"],
+                    force_overwrite=force_overwrite,
+                )
+            current_doc = _apply_article_update_in_session(
+                session,
+                art_row,
                 working_doc,
-                base_doc,
-                proposed_doc,
-                it["key"],
-                force_overwrite=force_overwrite,
+                actor_label=actor_display_name or uid,
+                create_revision=True,
+                revision_note=f"Vorschlag #{suggestion_id} übernommen",
             )
-            applied_keys.append(it["key"])
-        save_res = save_article(
-            doc=working_doc,
-            user=actor_display_name or uid,
-            create_revision=True,
-            revision_note=f"Vorschlag #{suggestion_id} übernommen",
-            preserve_db_status=True,
-        )
-        working_doc = save_res.get("doc_obj") or working_doc
 
-    with get_db_session() as session:
-        row = session.get(ArticleSuggestionModel, int(suggestion_id))
-        art_row = session.get(ArticleModel, article_id)
-        if not row or not art_row:
-            raise ValueError("Datensatz nicht mehr verfügbar.")
-        current_doc = _row_to_document(art_row)
-        decisions = _load_decisions(row.decisions_json)
         now_iso = _utc_now().isoformat()
         target_status = "accepted" if decision == "accept_all" else "rejected"
         for it in open_items:
@@ -443,10 +517,19 @@ def decide_suggestion_all(
             article_id=article_id,
             details={"suggestion_id": row.id, "count": len(open_items)},
         )
-        return {
+        result = {
             "doc": current_doc,
             "suggestion": _serialize_suggestion_row(row, current_doc, uid),
         }
+
+    if decision == "accept_all" and working_doc is not None:
+        try:
+            from services.media_library import sync_article_media_usages
+
+            sync_article_media_usages(working_doc)
+        except Exception:
+            pass
+    return result
 
 
 def build_suggestion_preview_doc(
@@ -457,6 +540,9 @@ def build_suggestion_preview_doc(
     """Erstellt ein temporäres Vorschaudokument mit allen offenen Änderungen des Vorschlags."""
     uid = normalize_user_id(viewer_user_id)
     if not article_id or not suggestion_id or not uid:
+        return None
+    can_read = check_article_permission(article_id, uid, "read")
+    if not can_read:
         return None
     can_edit = check_article_permission(article_id, uid, "edit")
     with get_db_session() as session:

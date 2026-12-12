@@ -44,6 +44,12 @@ def main() -> None:
         action="store_true",
         help="SSL-Zertifikatsprüfung überspringen (hilfreich in Bank-/Firmennetzwerken mit interner CA / Zscaler)",
     )
+    parser.add_argument(
+        "--access-type",
+        default="all",
+        choices=["all", "logged_in", "acl"],
+        help="Zugriffstyp bei Neuanlage des Content-Items auf Posit Connect (Standard: all)",
+    )
     args = parser.parse_args()
 
     if args.insecure:
@@ -92,7 +98,7 @@ def main() -> None:
             content_info = create_content_item(
                 name="lukb-investment-portal",
                 title="LUKB Investment Office Portal",
-                access_type="all",  # Jeder kann ohne Login zugreifen
+                access_type=args.access_type,
             )
             guid = content_info.get("guid")
             dashboard_url = content_info.get("dashboard_url", "")
@@ -104,7 +110,7 @@ def main() -> None:
                 print("       (Dort können Sie auch eine Vanity-URL wie /investment-views vergeben)")
         except Exception as exc:
             print(f"    ❌ Fehler beim Erstellen des Content-Items: {exc}")
-            return
+            sys.exit(1)
 
     # 5. Bundle deployen
     print(f"\n🚀 Deploye Bundle auf Posit Connect (GUID: {guid})...")
@@ -120,6 +126,7 @@ def main() -> None:
         print("\nDas statische Portal ist nun auf Posit Connect öffentlich verfügbar.")
     else:
         print(f"    ❌ Deployment fehlgeschlagen: {res.get('error') or res.get('reason')}")
+        sys.exit(1)
 
 
 if __name__ == "__main__":

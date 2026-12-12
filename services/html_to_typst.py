@@ -11,6 +11,8 @@ import html
 import re
 from html.parser import HTMLParser
 
+from services.svg_sanitize import is_safe_url
+
 
 _DANGEROUS_BLOCKS_RE = re.compile(
     r"<(script|style|iframe|object|embed|meta|link|svg|math|noscript)\b[^>]*>.*?</\1\s*>",
@@ -34,10 +36,7 @@ _ALLOWED_ATTRS_BY_TAG: dict[str, frozenset[str]] = {
 
 
 def _is_safe_richtext_href(url: str) -> bool:
-    u = (url or "").strip().lower()
-    if not u:
-        return False
-    return u.startswith(("http://", "https://", "mailto:", "#", "/"))
+    return is_safe_url(url, allow_fragment=True, allow_relative=True)
 
 
 class _RichTextAllowlistSanitizer(HTMLParser):
@@ -261,6 +260,7 @@ def escape_typst_text(text: str) -> str:
     out = bind_number_units(text)
     replacements = [
         ("\\", "\\\\"),
+        ("/", "\\/"),
         ("#", "\\#"),
         ("$", "\\$"),
         ("@", "\\@"),
@@ -275,6 +275,8 @@ def escape_typst_text(text: str) -> str:
     ]
     for src, target in replacements:
         out = out.replace(src, target)
+    # Zeilenanfangs-Markup (= Überschrift, - Aufzählung, + Nummerierung vor Whitespace) neutralisieren
+    out = re.sub(r"(?m)^([ \t]*)([=+\-])(?=\s)", r"\1\\\2", out)
     return out
 
 
@@ -412,10 +414,7 @@ class _HtmlToTypstParser(HTMLParser):
             for k, v in attrs:
                 if k.lower() == "href" and v:
                     href = v.strip()
-            is_valid_link = bool(
-                href and (href.startswith("http://") or href.startswith("https://") or href.startswith("mailto:"))
-            )
-            if is_valid_link:
+            if is_safe_url(href, allow_fragment=False, allow_relative=False):
                 safe_url = href.replace("\\", "\\\\").replace('"', '\\"')
                 self._append(f'#link("{safe_url}")[#text(fill: rgb("#002855"))[')
                 self.inline_stack.append(

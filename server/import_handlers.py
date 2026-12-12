@@ -11,9 +11,11 @@ import logging
 from pathlib import Path
 from shiny import Inputs, Outputs, Session, reactive, ui
 
+from database.connection import get_db_session
+from database.models import AssetModel
 from database.repository import save_article, save_asset
 from server.collab import broadcast_article_list_to_all
-from server.state import SessionState, guard_async_effect
+from server.state import SessionState, guard_async_effect, is_state_active_authenticated
 from services.document_importer import DEFAULT_IMPORT_TEMPLATE_ID, import_document_bytes
 
 logger = logging.getLogger("lukb_cms.import_handlers")
@@ -33,7 +35,7 @@ def register_import_handlers(
     @reactive.event(input.lukb_open_import_modal)
     @guard_async_effect(logger, "Import-Dialog öffnen", state)
     async def _on_open_import_modal() -> None:
-        if not state.is_authenticated:
+        if not await is_state_active_authenticated(state):
             ui.notification_show("Nicht authentifiziert: Bitte melden Sie sich an.", type="warning", duration=5)
             return
 
@@ -79,7 +81,7 @@ def register_import_handlers(
     @reactive.event(input.btn_confirm_import_doc)
     @guard_async_effect(logger, "Dokumentenimport ausführen", state)
     async def _on_confirm_import_doc() -> None:
-        if not state.is_authenticated:
+        if not await is_state_active_authenticated(state):
             ui.notification_show("Nicht authentifiziert: Bitte melden Sie sich an.", type="warning", duration=5)
             return
 
@@ -105,6 +107,14 @@ def register_import_handlers(
             ui.notification_show("Die hochgeladene Datei konnte nicht gelesen werden.", type="error", duration=5)
             return
 
+        file_size = await asyncio.to_thread(lambda: Path(datapath).stat().st_size)
+        if file_size <= 0:
+            ui.notification_show("Die ausgewählte Datei ist leer.", type="warning", duration=4)
+            return
+        if file_size > _MAX_IMPORT_FILE_BYTES:
+            ui.notification_show("Die Datei überschreitet das Maximum von 30 MB.", type="warning", duration=5)
+            return
+
         raw_bytes = await asyncio.to_thread(Path(datapath).read_bytes)
         if not raw_bytes:
             ui.notification_show("Die ausgewählte Datei ist leer.", type="warning", duration=4)
@@ -114,24 +124,44 @@ def register_import_handlers(
             return
 
         def _run_import():
-            res = import_document_bytes(
-                data=raw_bytes,
-                filename=orig_name,
-                template_id=DEFAULT_IMPORT_TEMPLATE_ID,
-                asset_saver=lambda fname, mime, blob, aid: save_asset(
+            created_asset_ids: list[str] = []
+
+            def _tracked_asset_saver(fname, mime, blob, aid):
+                new_aid = save_asset(
                     filename=fname,
                     mime_type=mime,
                     data=blob,
                     article_id=aid,
-                ),
-            )
-            save_article(
-                res.document,
-                user=state.current_user,
-                create_revision=True,
-                revision_note=f"Dokumentenimport ({orig_name})",
-            )
-            return res
+                )
+                if new_aid:
+                    created_asset_ids.append(new_aid)
+                return new_aid
+
+            try:
+                res = import_document_bytes(
+                    data=raw_bytes,
+                    filename=orig_name,
+                    template_id=DEFAULT_IMPORT_TEMPLATE_ID,
+                    asset_saver=_tracked_asset_saver,
+                )
+                save_article(
+                    res.document,
+                    user=state.current_user,
+                    create_revision=True,
+                    revision_note=f"Dokumentenimport ({orig_name})",
+                )
+                return res
+            except Exception:
+                if created_asset_ids:
+                    try:
+                        with get_db_session() as cleanup_sess:
+                            for cid in created_asset_ids:
+                                obj = cleanup_sess.get(AssetModel, cid)
+                                if obj is not None:
+                                    cleanup_sess.delete(obj)
+                    except Exception:
+                        logger.warning("Cleanup verwaister Import-Assets fehlgeschlagen.")
+                raise
 
         try:
             result = await asyncio.to_thread(_run_import)

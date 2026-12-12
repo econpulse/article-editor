@@ -21,6 +21,7 @@ from database.repository import (
 )
 from schemas.article import ArticleDocument
 from services.media_library import sync_article_shared_media
+from services.svg_sanitize import validate_uploaded_image_bytes
 from server.collab import (
     broadcast_article_list_to_all,
     broadcast_article_sync,
@@ -34,7 +35,7 @@ from server.collab import (
     set_peer_preview_mode,
     transfer_block_lock,
 )
-from server.state import SessionState, guard_async_effect
+from server.state import SessionState, guard_async_effect, is_state_active_authenticated
 
 logger = logging.getLogger("lukb_cms.editor_handlers")
 _MAX_UPLOAD_BYTES = 15 * 1024 * 1024  # 15 MB Raw-Limit für hochgeladene Grafiken
@@ -53,14 +54,16 @@ def register_editor_handlers(
     @reactive.event(input.lukb_upload_asset)
     @guard_async_effect(logger, "Grafik-Upload", state)
     async def _on_upload_asset() -> None:
+        if not await is_state_active_authenticated(state):
+            state.notify("Nicht authentifiziert: Upload abgelehnt.", type="warning", duration=4)
+            return
         payload = input.lukb_upload_asset()
         if not isinstance(payload, dict):
             return
         aid = payload.get("article_id") or state.current_article_id.get()
-        if not aid or not (
-            await asyncio.to_thread(state.can_access_article, aid, "edit")
-            or await asyncio.to_thread(state.can_access_article, aid, "suggest")
-        ):
+        can_edit = bool(aid and await asyncio.to_thread(state.can_access_article, aid, "edit"))
+        can_suggest = can_edit or bool(aid and await asyncio.to_thread(state.can_access_article, aid, "suggest"))
+        if not can_suggest:
             state.notify("Keine Bearbeitungs- oder Vorschlagsberechtigung für diesen Artikel.", type="warning", duration=4)
             return
         b64_str = str(payload.get("base64_data", "") or "").strip()
@@ -80,13 +83,23 @@ def register_editor_handlers(
             state.notify("Datei ist leer oder überschreitet das Limit von 15 MB.", type="warning", duration=5)
             return
         try:
+            norm_mime, clean_bytes = await asyncio.to_thread(
+                validate_uploaded_image_bytes,
+                str(payload.get("mime_type") or ""),
+                raw_bytes,
+            )
+        except ValueError as exc:
+            state.notify(f"Ungültige Bilddatei: {exc}", type="warning", duration=5)
+            return
+        try:
             await asyncio.to_thread(
                 save_asset,
                 filename=payload.get("filename", "grafik.svg"),
-                mime_type=payload.get("mime_type", "image/svg+xml"),
-                data=raw_bytes,
+                mime_type=norm_mime,
+                data=clean_bytes,
                 article_id=aid,
                 asset_id=payload.get("asset_id"),
+                allow_overwrite=can_edit,
             )
         except PermissionError as exc:
             state.notify(str(exc), type="warning", duration=5)
@@ -156,6 +169,7 @@ def register_editor_handlers(
     # Gespeicherte Revision wiederherstellen
     @reactive.effect
     @reactive.event(input.lukb_restore_revision)
+    @guard_async_effect(logger, "Revision wiederherstellen", state)
     async def _on_restore_revision() -> None:
         payload = input.lukb_restore_revision()
         if not isinstance(payload, dict):
@@ -208,20 +222,23 @@ def register_editor_handlers(
     # Debounced Autosave & Manuelles Speichern (inkl. 3-Wege-Block-Merge & Live-Broadcast)
     @reactive.effect
     @reactive.event(input.lukb_autosave_payload)
+    @guard_async_effect(logger, "Autosave", state)
     async def _on_autosave() -> None:
         payload = input.lukb_autosave_payload()
         if not isinstance(payload, dict) or "article" not in payload:
             return
         try:
             doc = ArticleDocument.model_validate(payload["article"])
-            if not state.is_authenticated:
+            if not await is_state_active_authenticated(state):
                 ui.notification_show("Nicht authentifiziert: Speichern abgelehnt.", type="warning", duration=4)
                 return
             existing_art = await asyncio.to_thread(get_article, doc.id)
-            if existing_art is not None:
-                if not await asyncio.to_thread(state.can_access_article, doc.id, "edit"):
-                    ui.notification_show("Keine Bearbeitungsberechtigung für diesen Artikel.", type="warning", duration=4)
-                    return
+            if existing_art is None:
+                state.notify("Unbekannter Artikel: Autosave abgelehnt.", type="warning", duration=4)
+                return
+            if not await asyncio.to_thread(state.can_access_article, doc.id, "edit"):
+                ui.notification_show("Keine Bearbeitungsberechtigung für diesen Artikel.", type="warning", duration=4)
+                return
             base_doc = None
             if payload.get("base_article"):
                 try:
@@ -242,9 +259,12 @@ def register_editor_handlers(
                 preserve_db_status=True,
             )
             merged_doc = save_info.pop("doc_obj", None) or ArticleDocument.model_validate(save_info["article"])
-            active_plain = getattr(state, "_active_article_id_plain", "")
-            if active_plain and active_plain != merged_doc.id:
-                logger.info("Autosave-Abschluss verworfen, da Session zu Artikel %s gewechselt hat.", active_plain)
+            if (
+                getattr(state, "_session_closed", False)
+                or merged_doc.id in getattr(state, "_revoked_article_ids", set())
+                or (hasattr(state, "_active_article_id_plain") and state._active_article_id_plain != merged_doc.id)
+            ):
+                logger.info("Autosave-Abschluss verworfen, da Session gewechselt, geschlossen oder Zugriff entzogen wurde.")
                 return
             state.sync_active_article_id(merged_doc.id)
             state.current_doc.set(merged_doc)
@@ -301,13 +321,14 @@ def register_editor_handlers(
                 )
 
             # Synchronisiere alle Co-Autoren (und bei erfolgtem DB-Merge auch den Sender selbst)
+            # Wichtig: Co-Autoren benötigen ungefilterte Assets (assets_map=None), nicht die Sender-gefilterte Map!
             await broadcast_article_sync(
                 article_id=merged_doc.id,
                 doc=merged_doc,
                 sender_session_id=state.session_id,
                 author_name=user_label,
                 include_sender=bool(save_info.get("merged", False)),
-                assets_map=assets_map,
+                assets_map=None,
                 publish_sync=pub_sync,
             )
             # Aktualisiere auch die Live-Vorschau bei allen Co-Autoren im selben Artikel

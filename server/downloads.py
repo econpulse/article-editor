@@ -41,12 +41,22 @@ def register_download_handlers(
 ) -> None:
     """Registriert alle Export-Download-Buttons an der Shiny-Session."""
 
-    def _has_article_read(doc: ArticleDocument | None) -> bool:
+    def _require_article_read() -> ArticleDocument:
+        doc = get_current_doc()
         if doc is None:
-            return False
+            raise HTTPException(status_code=403, detail="Kein Zugriff auf diesen Artikel.")
+        if get_current_user is not None and not check_article_permission(
+            doc.id, get_current_user(), "read", allow_admin_override=True
+        ):
+            raise HTTPException(status_code=403, detail="Kein Zugriff auf diesen Artikel.")
+        return doc
+
+    def _require_bundle_access() -> None:
         if get_current_user is None:
-            return True
-        return check_article_permission(doc.id, get_current_user(), "read", allow_admin_override=True)
+            return
+        uid = get_current_user()
+        if not (can_publish(uid) or is_global_admin(uid)):
+            raise HTTPException(status_code=403, detail="Keine Berechtigung für den Portal-Bundle-Download.")
 
     # Posit Connect Static Bundle Download (.tar.gz)
     @render.download_button(
@@ -54,10 +64,7 @@ def register_download_handlers(
         media_type="application/gzip",
     )
     def download_portal_bundle():
-        if get_current_user is not None:
-            uid = get_current_user()
-            if not (can_publish(uid) or is_global_admin(uid)):
-                raise HTTPException(status_code=403, detail="Keine Berechtigung für den Portal-Bundle-Download.")
+        _require_bundle_access()
 
         async def _stream_bundle():
             try:
@@ -66,7 +73,7 @@ def register_download_handlers(
                 yield data
             except Exception as exc:
                 logger.exception("Fehler beim Erstellen des Portal-Bundles: %s", exc)
-                yield b""
+                raise
 
         return _stream_bundle()
 
@@ -76,16 +83,14 @@ def register_download_handlers(
         media_type="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
     )
     def download_docx():
-        doc = get_current_doc()
-        if doc is None or not _has_article_read(doc):
-            raise HTTPException(status_code=403, detail="Kein Zugriff auf diesen Artikel.")
+        doc = _require_article_read()
 
         async def _stream_docx():
             try:
                 yield await asyncio.to_thread(render_docx_bytes, doc)
             except Exception as exc:
                 logger.exception("Fehler beim DOCX-Export (%s): %s", doc.id, exc)
-                yield b""
+                raise
 
         return _stream_docx()
 
@@ -95,16 +100,14 @@ def register_download_handlers(
         media_type="application/pdf",
     )
     def download_pdf():
-        doc = get_current_doc()
-        if doc is None or not _has_article_read(doc):
-            raise HTTPException(status_code=403, detail="Kein Zugriff auf diesen Artikel.")
+        doc = _require_article_read()
 
         async def _stream_pdf():
             try:
                 yield await asyncio.to_thread(render_pdf_bytes, doc)
             except Exception as exc:
                 logger.exception("Fehler beim PDF-Export (%s): %s", doc.id, exc)
-                yield b""
+                raise
 
         return _stream_pdf()
 
@@ -114,9 +117,7 @@ def register_download_handlers(
         media_type="text/html",
     )
     def download_html():
-        doc = get_current_doc()
-        if doc is None or not _has_article_read(doc):
-            raise HTTPException(status_code=403, detail="Kein Zugriff auf diesen Artikel.")
+        doc = _require_article_read()
 
         async def _stream_html():
             try:
@@ -124,6 +125,6 @@ def register_download_handlers(
                 yield html_str.encode("utf-8")
             except Exception as exc:
                 logger.exception("Fehler beim HTML-Export (%s): %s", doc.id, exc)
-                yield b""
+                raise
 
         return _stream_html()

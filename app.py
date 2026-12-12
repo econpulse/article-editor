@@ -107,4 +107,4 @@ try:
     app.starlette_app.routes.insert(0, Route("/portal", _portal_redirect))
     app.starlette_app.routes.insert(1, Mount("/portal", StaticFiles(directory=str(STATIC_PORTAL_DIR), html=True), name="portal"))
 except Exception:
-    pass
+    logger.exception("Statisches Portal konnte nicht unter /portal gemountet werden")

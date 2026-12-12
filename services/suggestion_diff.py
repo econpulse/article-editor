@@ -138,10 +138,14 @@ def _summarize_block_changes(old_blk: dict[str, Any], new_blk: dict[str, Any]) -
             details.append(f"Titel: «{old_blk.get('title', '')}» → «{new_blk.get('title', '')}»")
         diff_html = compute_word_diff_html(old_blk.get("html", ""), new_blk.get("html", ""), is_html=True)
     elif btype == "quote":
-        diff_html = compute_word_diff_html(old_blk.get("text", ""), new_blk.get("text", ""), is_html=False)
+        old_quote = old_blk.get("quote", old_blk.get("text", ""))
+        new_quote = new_blk.get("quote", new_blk.get("text", ""))
+        diff_html = compute_word_diff_html(old_quote, new_quote, is_html=False)
         if old_blk.get("author", "") != new_blk.get("author", "") or old_blk.get("source", "") != new_blk.get("source", ""):
             details.append("Autor/Quelle angepasst")
     elif btype == "media_text":
+        if old_blk.get("title", "") != new_blk.get("title", ""):
+            details.append(f"Titel: «{old_blk.get('title', '')}» → «{new_blk.get('title', '')}»")
         if old_blk.get("html", "") != new_blk.get("html", ""):
             diff_html = compute_word_diff_html(old_blk.get("html", ""), new_blk.get("html", ""), is_html=True)
         if old_blk.get("aside_html", "") != new_blk.get("aside_html", ""):
@@ -153,8 +157,8 @@ def _summarize_block_changes(old_blk: dict[str, Any], new_blk: dict[str, Any]) -
     elif btype == "table":
         if old_blk.get("title", "") != new_blk.get("title", ""):
             details.append(f"Tabellentitel: «{old_blk.get('title', '')}» → «{new_blk.get('title', '')}»")
-        if old_blk.get("headers") != new_blk.get("headers"):
-            details.append("Spaltenköpfe geändert")
+        if old_blk.get("columns") != new_blk.get("columns"):
+            details.append("Spaltenköpfe/-definition geändert")
         if old_blk.get("rows") != new_blk.get("rows"):
             old_r = len(old_blk.get("rows") or [])
             new_r = len(new_blk.get("rows") or [])
@@ -162,6 +166,8 @@ def _summarize_block_changes(old_blk: dict[str, Any], new_blk: dict[str, Any]) -
         if old_blk.get("source", "") != new_blk.get("source", ""):
             details.append("Quellenangabe angepasst")
     elif btype == "kpi_cards":
+        if old_blk.get("title", "") != new_blk.get("title", ""):
+            details.append(f"Titel: «{old_blk.get('title', '')}» → «{new_blk.get('title', '')}»")
         old_cards = old_blk.get("cards") or []
         new_cards = new_blk.get("cards") or []
         details.append(f"KPI-Karten angepasst ({len(old_cards)} → {len(new_cards)} Karten)")
@@ -172,6 +178,8 @@ def _summarize_block_changes(old_blk: dict[str, Any], new_blk: dict[str, Any]) -
         if not details:
             details.append("Chart-Konfiguration angepasst")
     elif btype in ("figure", "map"):
+        if old_blk.get("title", "") != new_blk.get("title", ""):
+            details.append(f"Titel: «{old_blk.get('title', '')}» → «{new_blk.get('title', '')}»")
         if old_blk.get("asset_id") != new_blk.get("asset_id"):
             details.append("Grafik-Datei ausgetauscht")
         if old_blk.get("caption", "") != new_blk.get("caption", ""):
@@ -198,8 +206,8 @@ def _block_preview_text(blk: dict[str, Any]) -> str:
         txt = _html_to_plain_text(blk.get("html", ""))
         return txt[:180] + ("…" if len(txt) > 180 else "")
     if btype == "quote":
-        return str(blk.get("text") or "")[:180]
-    if btype in ("table", "db_chart", "custom_chart", "figure", "map", "glossary", "footnotes", "publications"):
+        return str(blk.get("quote") or blk.get("text") or "")[:180]
+    if btype in ("table", "db_chart", "custom_chart", "figure", "map", "glossary", "footnotes", "publications", "kpi_cards"):
         return str(blk.get("title") or blk.get("caption") or BLOCK_TYPE_LABELS.get(btype, btype))
     return BLOCK_TYPE_LABELS.get(btype, btype)
 
@@ -207,6 +215,15 @@ def _block_preview_text(blk: dict[str, Any]) -> str:
 def _find_anchor_prev_id(proposed_blocks: list[dict[str, Any]], idx: int, valid_ids: set[str]) -> str | None:
     """Sucht die nächstvorherige Block-ID in proposed_blocks, die im Ziel-Dokument existiert."""
     for i in range(idx - 1, -1, -1):
+        bid = proposed_blocks[i].get("id")
+        if bid and bid in valid_ids:
+            return str(bid)
+    return None
+
+
+def _find_anchor_next_id(proposed_blocks: list[dict[str, Any]], idx: int, valid_ids: set[str]) -> str | None:
+    """Sucht die nächstfolgende Block-ID in proposed_blocks, die im Ziel-Dokument existiert."""
+    for i in range(idx + 1, len(proposed_blocks)):
         bid = proposed_blocks[i].get("id")
         if bid and bid in valid_ids:
             return str(bid)
@@ -380,10 +397,15 @@ def compute_suggestion_diff(
 
     # 3c. Reihenfolge-Änderung gemeinsamer Blöcke
     if "order" not in dec_map:
-        common_base_order = [b["id"] for b in base_blocks if b["id"] in prop_by_id]
-        common_prop_order = [b["id"] for b in prop_blocks if b["id"] in base_by_id]
+        common_ids = (
+            {b["id"] for b in base_blocks}
+            & {b["id"] for b in prop_blocks}
+            & {b["id"] for b in curr_blocks}
+        )
+        common_base_order = [b["id"] for b in base_blocks if b["id"] in common_ids]
+        common_prop_order = [b["id"] for b in prop_blocks if b["id"] in common_ids]
         if common_base_order != common_prop_order:
-            common_curr_order = [b["id"] for b in curr_blocks if b["id"] in base_by_id]
+            common_curr_order = [b["id"] for b in curr_blocks if b["id"] in common_ids]
             if common_curr_order != common_prop_order:
                 items.append(
                     {
@@ -454,8 +476,13 @@ def apply_suggestion_item(
                 curr_blocks[curr_idx_by_id[bid]] = copy.deepcopy(prop_by_id[bid])
             else:
                 prop_idx = next(i for i, b in enumerate(prop_blocks) if b["id"] == bid)
-                anchor_prev = _find_anchor_prev_id(prop_blocks, prop_idx, set(curr_idx_by_id.keys()))
-                insert_pos = (curr_idx_by_id[anchor_prev] + 1) if anchor_prev in curr_idx_by_id else 0
+                curr_ids_set = set(curr_idx_by_id.keys())
+                anchor_prev = _find_anchor_prev_id(prop_blocks, prop_idx, curr_ids_set)
+                if anchor_prev in curr_idx_by_id:
+                    insert_pos = curr_idx_by_id[anchor_prev] + 1
+                else:
+                    anchor_next = _find_anchor_next_id(prop_blocks, prop_idx, curr_ids_set)
+                    insert_pos = curr_idx_by_id[anchor_next] if anchor_next in curr_idx_by_id else len(curr_blocks)
                 curr_blocks.insert(insert_pos, copy.deepcopy(prop_by_id[bid]))
         elif bid in base_by_id and bid not in prop_by_id:
             # Löschen
@@ -489,8 +516,9 @@ def apply_suggestion_item(
         curr_by_id = {b["id"]: b for b in curr_blocks}
         curr_ids = [b["id"] for b in curr_blocks]
 
-        common_base = [bid for bid in base_ids if bid in prop_ids]
-        common_curr = [bid for bid in curr_ids if bid in base_ids]
+        common_ids = set(base_ids) & set(prop_ids) & set(curr_ids)
+        common_base = [bid for bid in base_ids if bid in common_ids]
+        common_curr = [bid for bid in curr_ids if bid in common_ids]
         if not force_overwrite and common_curr != common_base:
             raise SuggestionConflictError(target_key, "Block-Reihenfolge wurde im Hauptentwurf ebenfalls geändert.")
 
@@ -500,10 +528,22 @@ def apply_suggestion_item(
             if bid in curr_by_id and bid not in used:
                 new_blocks.append(curr_by_id[bid])
                 used.add(bid)
-        for blk in curr_blocks:
-            if blk["id"] not in used:
+        # Zusätzliche Blöcke im aktuellen Entwurf möglichst nahe am ursprünglichen Vorgänger belassen
+        for idx, blk in enumerate(curr_blocks):
+            bid = blk["id"]
+            if bid in used:
+                continue
+            prev_placed_idx = None
+            for p_i in range(idx - 1, -1, -1):
+                prev_id = curr_blocks[p_i]["id"]
+                if prev_id in used:
+                    prev_placed_idx = next((n_i for n_i, nb in enumerate(new_blocks) if nb["id"] == prev_id), None)
+                    break
+            if prev_placed_idx is not None:
+                new_blocks.insert(prev_placed_idx + 1, blk)
+            else:
                 new_blocks.append(blk)
-                used.add(blk["id"])
+            used.add(bid)
         curr_d["blocks"] = new_blocks
         return ArticleDocument.model_validate(curr_d)
 

@@ -14,6 +14,7 @@ from sqlalchemy import (
     DateTime,
     Float,
     ForeignKey,
+    Index,
     Integer,
     LargeBinary,
     Unicode,
@@ -33,6 +34,9 @@ class ArticleModel(Base):
     """Haupttabelle für Publikationen / Artikel des Investment Office."""
 
     __tablename__ = "io_articles"
+    __table_args__ = (
+        Index("ix_io_articles_status_updated", "status", "updated_at"),
+    )
 
     id: Mapped[str] = mapped_column(Unicode(64), primary_key=True)
     title: Mapped[str] = mapped_column(Unicode(500), nullable=False, default="Neue Publikation")
@@ -82,6 +86,9 @@ class ArticleRevisionModel(Base):
     """Revisionshistorie für Artikel-Snapshots (Meilensteine & Wiederherstellung)."""
 
     __tablename__ = "io_article_revisions"
+    __table_args__ = (
+        Index("ix_io_art_rev_art_saved", "article_id", "saved_at"),
+    )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
     article_id: Mapped[str] = mapped_column(
@@ -105,6 +112,10 @@ class PublishedSnapshotModel(Base):
     """
 
     __tablename__ = "io_published_snapshots"
+    __table_args__ = (
+        UniqueConstraint("article_id", "version", name="uq_published_snapshot_art_ver"),
+        Index("ix_io_pub_snap_art_active_ver", "article_id", "is_active", "version"),
+    )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
     article_id: Mapped[str] = mapped_column(
@@ -158,7 +169,7 @@ class TimeSeriesModel(Base):
 
     __tablename__ = "ts_db"
 
-    ticker: Mapped[str] = mapped_column(Unicode(100), primary_key=True, index=True)
+    ticker: Mapped[str] = mapped_column(Unicode(100), primary_key=True)
     date: Mapped[date] = mapped_column(Date, primary_key=True, index=True)
     name: Mapped[str] = mapped_column(Unicode(255), nullable=False, default="")
     value: Mapped[float] = mapped_column(Float, nullable=True)
@@ -228,6 +239,9 @@ class PublicationJobModel(Base):
     """
 
     __tablename__ = "io_publication_jobs"
+    __table_args__ = (
+        Index("ix_io_pub_jobs_channel_status", "target_channel", "status"),
+    )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
     article_id: Mapped[str] = mapped_column(
@@ -331,6 +345,9 @@ class ArticleSuggestionModel(Base):
     """
 
     __tablename__ = "io_article_suggestions"
+    __table_args__ = (
+        Index("ix_io_art_sugg_art_status_upd", "article_id", "status", "updated_at"),
+    )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
     article_id: Mapped[str] = mapped_column(

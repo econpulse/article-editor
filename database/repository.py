@@ -18,6 +18,7 @@ from sqlalchemy import case, desc, func, or_, select, update
 
 logger = logging.getLogger(__name__)
 
+import config
 from config import TEMPLATES_DIR, is_technical_session_user, normalize_user_id
 from database.connection import Base, engine, get_db_session
 from database.models import (
@@ -41,7 +42,9 @@ from database.permissions import (
     get_accessible_article_ids,
     get_db_user_global_rights,
     get_user_article_role,
+    record_audit_log,
     grant_article_permission,
+    is_user_active,
     list_admin_articles,
     list_article_permissions,
     list_audit_log,
@@ -127,7 +130,7 @@ def list_articles(
     """
     uid = normalize_user_id(user_id) if user_id is not None else None
     filter_by_user = user_id is not None and not include_all_for_admin
-    if filter_by_user and (not uid or is_technical_session_user(uid)):
+    if filter_by_user and (not uid or is_technical_session_user(uid) or (uid not in config.PORTAL_ADMINS and not is_user_active(uid))):
         return []
 
     with get_db_session() as session:
@@ -535,6 +538,8 @@ def save_article(
     revision_note: str = "",
     base_doc: ArticleDocument | None = None,
     preserve_db_status: bool = False,
+    expected_version: int | None = None,
+    assign_creator_ownership: bool = True,
 ) -> dict[str, Any]:
     """
     Speichert oder aktualisiert einen Artikel (UPSERT) in der MSSQL-Datenbank.
@@ -557,6 +562,10 @@ def save_article(
 
                 if row is not None:
                     db_version = int(getattr(row, "version", 1) or 1)
+                    if base_doc is None and expected_version is not None and db_version != int(expected_version):
+                        raise ConcurrentModificationError(
+                            f"Artikel {working_doc.id} wurde parallel geändert (erwartet v{expected_version}, aktuell v{db_version})."
+                        )
                     db_status = (
                         row.status
                         if row.status in ("draft", "review", "published", "archived")
@@ -608,30 +617,48 @@ def save_article(
 
                     new_version = db_version + 1
                     doc_content_hash = compute_article_content_hash(working_doc)
+                    old_content_hash = getattr(row, "content_hash", None)
+                    if not old_content_hash:
+                        try:
+                            old_content_hash = compute_article_content_hash(_row_to_document(row))
+                        except Exception:
+                            old_content_hash = None
+                    content_changed = old_content_hash != doc_content_hash
+
+                    update_values: dict[str, Any] = {
+                        "title": working_doc.metadata.title,
+                        "subtitle": working_doc.metadata.subtitle,
+                        "lead": working_doc.metadata.lead,
+                        "category": working_doc.metadata.category,
+                        "header_series": working_doc.metadata.header_series or "Investment Office News",
+                        "publication_date": working_doc.metadata.publication_date,
+                        "authors_json": authors_serialized,
+                        "tags_json": tags_serialized,
+                        "disclaimer": working_doc.metadata.disclaimer,
+                        "template_id": working_doc.template_id,
+                        "status": working_doc.status,
+                        "version": new_version,
+                        "blocks_json": blocks_serialized,
+                        "content_hash": doc_content_hash,
+                        "updated_at": now,
+                        "updated_by": user,
+                    }
+                    if content_changed:
+                        # Inhaltliche Änderung invalidiert frühere Freigabe-/Einreichungsbindung
+                        update_values["approved_revision_id"] = None
+                        update_values["approved_by"] = None
+                        update_values["approved_at"] = None
+                        if working_doc.status != "review":
+                            update_values["submitted_revision_id"] = None
+                            update_values["submitted_by"] = None
+
                     upd_res = session.execute(
                         update(ArticleModel)
                         .where(
                             ArticleModel.id == working_doc.id,
                             ArticleModel.version == db_version,
                         )
-                        .values(
-                            title=working_doc.metadata.title,
-                            subtitle=working_doc.metadata.subtitle,
-                            lead=working_doc.metadata.lead,
-                            category=working_doc.metadata.category,
-                            header_series=working_doc.metadata.header_series or "Investment Office News",
-                            publication_date=working_doc.metadata.publication_date,
-                            authors_json=authors_serialized,
-                            tags_json=tags_serialized,
-                            disclaimer=working_doc.metadata.disclaimer,
-                            template_id=working_doc.template_id,
-                            status=working_doc.status,
-                            version=new_version,
-                            blocks_json=blocks_serialized,
-                            content_hash=doc_content_hash,
-                            updated_at=now,
-                            updated_by=user,
-                        )
+                        .values(**update_values)
                     )
                     if upd_res.rowcount == 0:
                         session.rollback()
@@ -674,7 +701,7 @@ def save_article(
                     )
                     session.add(row)
                     creator_uid = normalize_user_id(user)
-                    if creator_uid and not is_technical_session_user(creator_uid):
+                    if assign_creator_ownership and creator_uid and not is_technical_session_user(creator_uid):
                         session.add(
                             ArticlePermissionModel(
                                 article_id=working_doc.id,
@@ -696,9 +723,16 @@ def save_article(
                             note=revision_note or "Manueller Snapshot",
                         )
                         session.add(rev)
-        except (IntegrityError, OperationalError) as exc:
+        except OperationalError as exc:
             logger.warning("Transiente DB-Konkurrenz beim Speichern von %s (Versuch %d/%d): %s", doc.id, attempt, max_attempts, exc)
             retry_needed = True
+        except IntegrityError as exc:
+            msg_low = str(exc).lower()
+            if any(tok in msg_low for tok in ("unique", "primary key", "duplicate", "constraint failed: io_articles.id")):
+                logger.warning("Konkurrierender Insert beim Speichern von %s (Versuch %d/%d): %s", doc.id, attempt, max_attempts, exc)
+                retry_needed = True
+            else:
+                raise
 
         if retry_needed:
             if attempt < max_attempts:
@@ -810,7 +844,7 @@ def get_first_article_id(
 ) -> str | None:
     """Liefert die ID des zuletzt aktualisierten Artikels ohne JSON-Deserialisierung."""
     uid = normalize_user_id(user_id) if user_id is not None else None
-    if user_id is not None and (not uid or is_technical_session_user(uid)):
+    if user_id is not None and (not uid or is_technical_session_user(uid) or (uid not in config.PORTAL_ADMINS and not is_user_active(uid))):
         return None
     with get_db_session() as session:
         stmt = select(ArticleModel.id).order_by(desc(ArticleModel.updated_at)).limit(1)
@@ -865,22 +899,36 @@ def delete_article(
     Schutzregel: Ein Artikel, der im Portal 'published' ist, darf NICHT gelöscht werden.
     Er muss zuerst explizit vom Portal zurückgezogen werden.
     """
+    with get_db_session() as check_session:
+        check_row = check_session.get(ArticleModel, article_id)
+        if not check_row:
+            return False
+        cur_status = check_row.status
+
+    if cur_status == "published":
+        if not force:
+            logger.warning(
+                f"Löschversuch für publizierten Artikel {article_id} abgelehnt. Artikel muss zuerst zurückgezogen werden."
+            )
+            return False
+        try:
+            from services.portal_publisher import unpublish_article
+
+            unpub_res = unpublish_article(article_id)
+            if isinstance(unpub_res, dict) and unpub_res.get("success") is False:
+                logger.error("force-delete abgebrochen, da unpublish_article fehlschlug: %s", unpub_res.get("error"))
+                return False
+        except Exception as exc:
+            logger.exception("force-delete abgebrochen, da unpublish_article fehlschlug: %s", exc)
+            return False
+
     now = _utc_now()
     with get_db_session() as session:
         row = session.get(ArticleModel, article_id)
         if not row:
             return False
-        if row.status == "published":
-            if not force:
-                logger.warning(
-                    f"Löschversuch für publizierten Artikel {article_id} abgelehnt. Artikel muss zuerst zurückgezogen werden."
-                )
-                return False
-            try:
-                from services.portal_publisher import unpublish_article
-                unpublish_article(article_id)
-            except Exception as exc:
-                logger.warning(f"unpublish_article bei force-delete fehlgeschlagen: {exc}")
+        if row.status == "published" and not force:
+            return False
 
         row.status = "archived"
         row.version = int(getattr(row, "version", 1) or 1) + 1
@@ -918,18 +966,23 @@ def publish_article_to_portal(
 ) -> dict[str, Any]:
     """
     Publiziert einen Artikel auf das statische Content-Portal:
-    - Setzt status auf 'published'
-    - Rendert HTML & druckreifes Typst-PDF
-    - Speichert einen versionierten Snapshot in MSSQL (io_published_snapshots)
-    - Aktualisiert Portal-Übersicht & Volltext-Suchindex
+    - Rendert HTML & druckreifes Typst-PDF und speichert Snapshot
+    - Setzt status erst nach Erfolg auf 'published'
     """
-    rev_note = change_note or "Auf statischem Portal publiziert"
-    doc = _transition_article_status(article_id, "published", user=user, revision_note=rev_note)
+    doc = get_article(article_id)
     if not doc:
         return {"success": False, "error": f"Artikel {article_id} nicht gefunden"}
 
+    doc_for_pub = doc.model_copy(deep=True)
+    doc_for_pub.status = "published"
+
     from services.portal_publisher import publish_article
-    return publish_article(doc, user=user, change_note=change_note)
+
+    res = publish_article(doc_for_pub, user=user, change_note=change_note)
+    if res.get("success"):
+        rev_note = change_note or "Auf statischem Portal publiziert"
+        _transition_article_status(article_id, "published", user=user, revision_note=rev_note)
+    return res
 
 
 def unpublish_article_from_portal(
@@ -939,18 +992,20 @@ def unpublish_article_from_portal(
 ) -> dict[str, Any]:
     """
     Zieht einen publizierten Artikel vom statischen Portal zurück:
-    - Setzt den Datenbankstatus zurück auf 'draft' (oder 'review')
-    - Deaktiviert den aktiven Snapshot in MSSQL
-    - Entfernt die statischen Dateien und aktualisiert Portal-Übersicht & Suchindex
+    - Deaktiviert den aktiven Snapshot in MSSQL und aktualisiert das Portal
+    - Setzt den Datenbankstatus erst nach Erfolg zurück auf 'draft' (oder 'review')
     """
-    _transition_article_status(
-        article_id,
-        new_status,
-        user=user,
-        revision_note="Vom statischen Portal zurückgezogen",
-    )
     from services.portal_publisher import unpublish_article
-    return unpublish_article(article_id)
+
+    res = unpublish_article(article_id)
+    if res.get("success"):
+        _transition_article_status(
+            article_id,
+            new_status,
+            user=user,
+            revision_note="Vom statischen Portal zurückgezogen",
+        )
+    return res
 
 
 def save_published_snapshot(
@@ -1030,15 +1085,15 @@ def deactivate_published_snapshot(article_id: str) -> bool:
     Historische Versionen bleiben im Audit-Archiv erhalten.
     """
     with get_db_session() as session:
-        active_snaps = session.scalars(
-            select(PublishedSnapshotModel).where(
+        res = session.execute(
+            update(PublishedSnapshotModel)
+            .where(
                 PublishedSnapshotModel.article_id == article_id,
                 PublishedSnapshotModel.is_active == True,
             )
-        ).all()
-        for s in active_snaps:
-            s.is_active = False
-        return len(active_snaps) > 0
+            .values(is_active=False)
+        )
+        return int(res.rowcount or 0) > 0
 
 
 def get_active_published_snapshots() -> list[dict[str, Any]]:
@@ -1242,8 +1297,8 @@ def rollback_to_snapshot(
     """
     slug: str = ""
     with get_db_session() as session:
-        target = session.scalars(
-            select(PublishedSnapshotModel).where(
+        target = session.execute(
+            select(PublishedSnapshotModel.id, PublishedSnapshotModel.slug).where(
                 PublishedSnapshotModel.article_id == article_id,
                 PublishedSnapshotModel.version == version,
             )
@@ -1251,14 +1306,33 @@ def rollback_to_snapshot(
         if not target:
             return {"success": False, "error": f"Version {version} für Artikel {article_id} nicht gefunden."}
 
-        all_snaps = session.scalars(
-            select(PublishedSnapshotModel).where(PublishedSnapshotModel.article_id == article_id)
-        ).all()
-        for s in all_snaps:
-            s.is_active = (s.version == version)
+        session.execute(
+            update(PublishedSnapshotModel)
+            .where(
+                PublishedSnapshotModel.article_id == article_id,
+                PublishedSnapshotModel.is_active == True,
+            )
+            .values(is_active=False)
+        )
+        session.execute(
+            update(PublishedSnapshotModel)
+            .where(PublishedSnapshotModel.id == target.id)
+            .values(is_active=True)
+        )
+        session.execute(
+            update(ArticleModel)
+            .where(ArticleModel.id == article_id)
+            .values(live_snapshot_id=target.id)
+        )
 
         slug = target.slug
-        target.published_by = user
+        record_audit_log(
+            session,
+            actor_user=user,
+            action="rollback_snapshot",
+            article_id=article_id,
+            details={"version": version, "snapshot_id": target.id, "slug": slug},
+        )
         logger.info(f"Rollback für Artikel {article_id}: Version {version} (slug: {slug}) ist nun aktiv.")
 
     # Portal auf der Festplatte synchronisieren
@@ -1279,12 +1353,18 @@ def save_asset(
     data: bytes,
     article_id: str | None = None,
     asset_id: str | None = None,
+    *,
+    allow_overwrite: bool = True,
 ) -> str:
     """Speichert eine Grafik als Binärobjekt (VARBINARY(MAX)) in der Datenbank."""
     aid = asset_id or f"asset_{uuid.uuid4().hex[:12]}"
     with get_db_session() as session:
         existing = session.get(AssetModel, aid)
         if existing:
+            if not allow_overwrite:
+                raise PermissionError(
+                    f"Asset '{aid}' existiert bereits und darf ohne Bearbeitungsrecht nicht überschrieben werden."
+                )
             if existing.article_id != article_id:
                 raise PermissionError(
                     f"Asset '{aid}' ist an einen anderen Artikel gebunden und kann nicht überschrieben werden."
@@ -1370,6 +1450,9 @@ def _filter_accessible_asset_ids(
                 user_allowed_aids.update(str(aid) for aid in perm_rows if aid)
 
     allowed: set[str] = set()
+    if user_id is not None and not user_is_valid:
+        return allowed
+
     for r in rows:
         media_info = media_by_asset.get(r.id)
         if media_info is not None and media_info[0] == "approved":
@@ -1619,35 +1702,40 @@ def query_timeseries_data(
 
     # Exakte DB-Ticker-Namen aus dem In-Memory-Katalog auflösen für direkten Index-Seek auf (ticker, date)
     canonical_tickers: list[str] = []
-    all_resolved_via_catalog = False
+    unknown_uppers: list[str] = []
     catalog = _get_cached_ticker_catalog()
     if catalog:
         catalog_upper_to_exact = {it["_t_upper"]: it["ticker"] for it in catalog}
-        if all(u in catalog_upper_to_exact for u in upper_map):
-            canonical_tickers = [catalog_upper_to_exact[u] for u in upper_map]
-            all_resolved_via_catalog = True
+        for u in upper_map:
+            if u in catalog_upper_to_exact:
+                canonical_tickers.append(catalog_upper_to_exact[u])
+            else:
+                unknown_uppers.append(u)
+    else:
+        unknown_uppers = list(upper_map.keys())
 
     result: dict[str, dict[str, Any]] = {}
     with get_db_session() as session:
-        stmt = select(
-            TimeSeriesModel.ticker,
-            TimeSeriesModel.date,
-            TimeSeriesModel.name,
-            TimeSeriesModel.value,
-        )
-        if all_resolved_via_catalog:
-            stmt = stmt.where(TimeSeriesModel.ticker.in_(canonical_tickers))
-        else:
-            stmt = stmt.where(func.upper(TimeSeriesModel.ticker).in_(list(upper_map.keys())))
-
-        if start_dt is not None:
-            stmt = stmt.where(TimeSeriesModel.date >= start_dt)
-        if end_dt is not None:
-            stmt = stmt.where(TimeSeriesModel.date <= end_dt)
-
-        stmt = stmt.order_by(TimeSeriesModel.date.asc())
+        rows = []
         try:
-            rows = session.execute(stmt).all()
+            def _run_ts_query(filter_expr):
+                stmt = select(
+                    TimeSeriesModel.ticker,
+                    TimeSeriesModel.date,
+                    TimeSeriesModel.name,
+                    TimeSeriesModel.value,
+                ).where(filter_expr)
+                if start_dt is not None:
+                    stmt = stmt.where(TimeSeriesModel.date >= start_dt)
+                if end_dt is not None:
+                    stmt = stmt.where(TimeSeriesModel.date <= end_dt)
+                stmt = stmt.order_by(TimeSeriesModel.date.asc())
+                return session.execute(stmt).all()
+
+            for chunk in _chunked(canonical_tickers, 1000):
+                rows.extend(_run_ts_query(TimeSeriesModel.ticker.in_(chunk)))
+            for chunk in _chunked(unknown_uppers, 1000):
+                rows.extend(_run_ts_query(func.upper(TimeSeriesModel.ticker).in_(chunk)))
         except Exception as exc:
             logger.warning(f"Zeitreihen-Abfrage fehlgeschlagen (start={start_dt}, end={end_dt}): {exc}")
             return {}
@@ -1716,13 +1804,17 @@ def query_latest_timeseries_values(
         return {}
 
     canonical_tickers: list[str] = []
-    all_resolved_via_catalog = False
+    unknown_uppers: list[str] = []
     catalog = _get_cached_ticker_catalog()
     if catalog:
         catalog_upper_to_exact = {it["_t_upper"]: it["ticker"] for it in catalog}
-        if all(u in catalog_upper_to_exact for u in upper_map):
-            canonical_tickers = [catalog_upper_to_exact[u] for u in upper_map]
-            all_resolved_via_catalog = True
+        for u in upper_map:
+            if u in catalog_upper_to_exact:
+                canonical_tickers.append(catalog_upper_to_exact[u])
+            else:
+                unknown_uppers.append(u)
+    else:
+        unknown_uppers = list(upper_map.keys())
 
     result: dict[str, dict[str, Any]] = {}
     with get_db_session() as session:
@@ -1734,32 +1826,32 @@ def query_latest_timeseries_values(
             )
             .label("rn")
         )
-        base_stmt = select(
-            TimeSeriesModel.ticker.label("ticker"),
-            TimeSeriesModel.date.label("date"),
-            TimeSeriesModel.name.label("name"),
-            TimeSeriesModel.value.label("value"),
-            rn_col,
-        ).where(TimeSeriesModel.value.is_not(None))
 
-        if all_resolved_via_catalog:
-            base_stmt = base_stmt.where(TimeSeriesModel.ticker.in_(canonical_tickers))
-        else:
-            base_stmt = base_stmt.where(func.upper(TimeSeriesModel.ticker).in_(list(upper_map.keys())))
+        def _run_latest_query(filter_expr):
+            base_stmt = select(
+                TimeSeriesModel.ticker.label("ticker"),
+                TimeSeriesModel.date.label("date"),
+                TimeSeriesModel.name.label("name"),
+                TimeSeriesModel.value.label("value"),
+                rn_col,
+            ).where(TimeSeriesModel.value.is_not(None), filter_expr)
+            if max_dt is not None:
+                base_stmt = base_stmt.where(TimeSeriesModel.date <= max_dt)
+            subq = base_stmt.subquery()
+            stmt = select(
+                subq.c.ticker,
+                subq.c.date,
+                subq.c.name,
+                subq.c.value,
+            ).where(subq.c.rn == 1)
+            return session.execute(stmt).all()
 
-        if max_dt is not None:
-            base_stmt = base_stmt.where(TimeSeriesModel.date <= max_dt)
-
-        subq = base_stmt.subquery()
-        stmt = select(
-            subq.c.ticker,
-            subq.c.date,
-            subq.c.name,
-            subq.c.value,
-        ).where(subq.c.rn == 1)
-
+        rows = []
         try:
-            rows = session.execute(stmt).all()
+            for chunk in _chunked(canonical_tickers, 1000):
+                rows.extend(_run_latest_query(TimeSeriesModel.ticker.in_(chunk)))
+            for chunk in _chunked(unknown_uppers, 1000):
+                rows.extend(_run_latest_query(func.upper(TimeSeriesModel.ticker).in_(chunk)))
         except Exception as exc:
             logger.warning(f"Latest-Wert-Abfrage fehlgeschlagen (max_date={max_dt}): {exc}")
             return {}
@@ -2072,51 +2164,38 @@ def _ensure_schema_columns() -> None:
         from sqlalchemy import inspect, text
 
         with engine.connect() as conn:
+            def _exec_ddl(sql_str: str) -> None:
+                try:
+                    conn.execute(text(sql_str))
+                    conn.commit()
+                except Exception as col_exc:
+                    try:
+                        conn.rollback()
+                    except Exception:
+                        pass
+                    logger.warning("Schema-DDL übersprungen (%s): %s", sql_str, col_exc)
+
             inspector = inspect(conn)
             if "io_articles" in inspector.get_table_names():
                 cols = {c["name"] for c in inspector.get_columns("io_articles")}
                 if "header_series" not in cols:
-                    if engine.dialect.name == "sqlite":
-                        conn.execute(
-                            text(
-                                "ALTER TABLE io_articles ADD COLUMN header_series VARCHAR(200) NOT NULL DEFAULT 'Investment Office News'"
-                            )
-                        )
-                    else:
-                        conn.execute(
-                            text(
-                                "ALTER TABLE io_articles ADD header_series NVARCHAR(200) NOT NULL DEFAULT 'Investment Office News'"
-                            )
-                        )
-                    conn.commit()
+                    _exec_ddl(
+                        "ALTER TABLE io_articles ADD COLUMN header_series VARCHAR(200) NOT NULL DEFAULT 'Investment Office News'"
+                        if engine.dialect.name == "sqlite"
+                        else "ALTER TABLE io_articles ADD header_series NVARCHAR(200) NOT NULL DEFAULT 'Investment Office News'"
+                    )
                 if "tags_json" not in cols:
-                    if engine.dialect.name == "sqlite":
-                        conn.execute(
-                            text(
-                                "ALTER TABLE io_articles ADD COLUMN tags_json TEXT NOT NULL DEFAULT '[]'"
-                            )
-                        )
-                    else:
-                        conn.execute(
-                            text(
-                                "ALTER TABLE io_articles ADD tags_json NVARCHAR(MAX) NOT NULL DEFAULT '[]'"
-                            )
-                        )
-                    conn.commit()
+                    _exec_ddl(
+                        "ALTER TABLE io_articles ADD COLUMN tags_json TEXT NOT NULL DEFAULT '[]'"
+                        if engine.dialect.name == "sqlite"
+                        else "ALTER TABLE io_articles ADD tags_json NVARCHAR(MAX) NOT NULL DEFAULT '[]'"
+                    )
                 if "version" not in cols:
-                    if engine.dialect.name == "sqlite":
-                        conn.execute(
-                            text(
-                                "ALTER TABLE io_articles ADD COLUMN version INTEGER NOT NULL DEFAULT 1"
-                            )
-                        )
-                    else:
-                        conn.execute(
-                            text(
-                                "ALTER TABLE io_articles ADD version INT NOT NULL DEFAULT 1"
-                            )
-                        )
-                    conn.commit()
+                    _exec_ddl(
+                        "ALTER TABLE io_articles ADD COLUMN version INTEGER NOT NULL DEFAULT 1"
+                        if engine.dialect.name == "sqlite"
+                        else "ALTER TABLE io_articles ADD version INT NOT NULL DEFAULT 1"
+                    )
                 extra_article_cols = {
                     "submitted_revision_id": "INTEGER NULL",
                     "submitted_by": ("VARCHAR(150) NULL" if engine.dialect.name == "sqlite" else "NVARCHAR(150) NULL"),
@@ -2129,8 +2208,7 @@ def _ensure_schema_columns() -> None:
                 add_kw = "COLUMN " if engine.dialect.name == "sqlite" else ""
                 for col_name, col_def in extra_article_cols.items():
                     if col_name not in cols:
-                        conn.execute(text(f"ALTER TABLE io_articles ADD {add_kw}{col_name} {col_def}"))
-                        conn.commit()
+                        _exec_ddl(f"ALTER TABLE io_articles ADD {add_kw}{col_name} {col_def}")
             if "io_published_snapshots" in inspector.get_table_names():
                 snap_cols = {c["name"] for c in inspector.get_columns("io_published_snapshots")}
                 extra_snap_cols = {
@@ -2142,20 +2220,15 @@ def _ensure_schema_columns() -> None:
                 add_kw = "COLUMN " if engine.dialect.name == "sqlite" else ""
                 for col_name, col_def in extra_snap_cols.items():
                     if col_name not in snap_cols:
-                        conn.execute(text(f"ALTER TABLE io_published_snapshots ADD {add_kw}{col_name} {col_def}"))
-                        conn.commit()
+                        _exec_ddl(f"ALTER TABLE io_published_snapshots ADD {add_kw}{col_name} {col_def}")
             if "io_user_roles" in inspector.get_table_names():
                 role_cols = {c["name"] for c in inspector.get_columns("io_user_roles")}
                 if "is_active" not in role_cols:
-                    if engine.dialect.name == "sqlite":
-                        conn.execute(
-                            text("ALTER TABLE io_user_roles ADD COLUMN is_active BOOLEAN NOT NULL DEFAULT 1")
-                        )
-                    else:
-                        conn.execute(
-                            text("ALTER TABLE io_user_roles ADD is_active BIT NOT NULL DEFAULT 1")
-                        )
-                    conn.commit()
+                    _exec_ddl(
+                        "ALTER TABLE io_user_roles ADD COLUMN is_active BOOLEAN NOT NULL DEFAULT 1"
+                        if engine.dialect.name == "sqlite"
+                        else "ALTER TABLE io_user_roles ADD is_active BIT NOT NULL DEFAULT 1"
+                    )
     except Exception as exc:
         logger.warning("Schema-Migration io_articles übersprungen: %s", exc)
 
@@ -2213,16 +2286,24 @@ def init_db_and_seed() -> None:
     has_existing = False
     has_factsheet = False
     with get_db_session() as session:
-        all_rows = session.scalars(
-            select(ArticleModel).where(ArticleModel.status != "archived")
+        all_rows = session.execute(
+            select(
+                ArticleModel.id,
+                ArticleModel.template_id,
+                ArticleModel.disclaimer,
+            ).where(ArticleModel.status != "archived")
         ).all()
         if all_rows:
             has_existing = True
             has_factsheet = any((row.template_id or "") == "factsheet" for row in all_rows)
             empty_ids = [
-                row.id
-                for row in all_rows
-                if not row.blocks_json or row.blocks_json.strip() == "[]"
+                str(aid)
+                for aid in session.scalars(
+                    select(ArticleModel.id).where(
+                        ArticleModel.status != "archived",
+                        or_(ArticleModel.blocks_json == "", ArticleModel.blocks_json == "[]"),
+                    )
+                ).all()
             ]
             revs_by_aid: dict[str, list[str]] = {}
             if empty_ids:
@@ -2235,17 +2316,22 @@ def init_db_and_seed() -> None:
                     for aid, snap_json in rev_rows:
                         revs_by_aid.setdefault(aid, []).append(snap_json)
             for row in all_rows:
+                update_vals: dict[str, Any] = {}
                 if not row.disclaimer or row.disclaimer.strip() == LEGACY_LUKB_DISCLAIMER:
-                    row.disclaimer = DEFAULT_LUKB_DISCLAIMER
+                    update_vals["disclaimer"] = DEFAULT_LUKB_DISCLAIMER
                 if row.id in revs_by_aid:
                     for snap_json in revs_by_aid[row.id]:
                         try:
                             snap = json.loads(snap_json)
                             if snap.get("blocks"):
-                                row.blocks_json = json.dumps(snap["blocks"], ensure_ascii=False)
+                                update_vals["blocks_json"] = json.dumps(snap["blocks"], ensure_ascii=False)
                                 break
                         except Exception:
                             pass
+                if update_vals:
+                    session.execute(
+                        update(ArticleModel).where(ArticleModel.id == row.id).values(**update_vals)
+                    )
 
     if has_existing:
         if not has_factsheet:
@@ -2256,7 +2342,13 @@ def init_db_and_seed() -> None:
                     fs_doc = ArticleDocument.model_validate(raw_data)
                     fs_doc.id = "art-lukb-factsheet-expert-ertrag"
                     fs_doc.status = "published"
-                    save_article(fs_doc, user="LUKB Expert Fondsleitung AG", create_revision=True, revision_note="Initiales Factsheet Expert-Ertrag")
+                    save_article(
+                        fs_doc,
+                        user="LUKB Expert Fondsleitung AG",
+                        create_revision=True,
+                        revision_note="Initiales Factsheet Expert-Ertrag",
+                        assign_creator_ownership=False,
+                    )
                 except Exception as exc:
                     logger.warning(f"Factsheet seed fehlgeschlagen: {exc}")
         _ensure_local_dev_article_ownership()
@@ -2405,7 +2497,7 @@ def init_db_and_seed() -> None:
             },
         ],
     )
-    save_article(art1, user="Dr. Reto Krähenbühl", create_revision=True, revision_note="Erstpublikation Q4")
+    save_article(art1, user="Dr. Reto Krähenbühl", create_revision=True, revision_note="Erstpublikation Q4", assign_creator_ownership=False)
 
     # Beispiel-Artikel 2: Market Flash (Kompakter 1-Seiter)
     art2 = ArticleDocument(
@@ -2452,5 +2544,5 @@ def init_db_and_seed() -> None:
             },
         ],
     )
-    save_article(art2, user="Sabine Lustenberger, CFA", create_revision=True, revision_note="Entwurf zur Prüfung")
+    save_article(art2, user="Sabine Lustenberger, CFA", create_revision=True, revision_note="Entwurf zur Prüfung", assign_creator_ownership=False)
     _ensure_local_dev_article_ownership()

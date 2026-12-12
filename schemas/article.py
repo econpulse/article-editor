@@ -18,6 +18,16 @@ def _new_block_id() -> str:
     return f"blk_{uuid.uuid4().hex[:10]}"
 
 
+def _safe_finite_float(v: Any, default: Optional[float] = None) -> Optional[float]:
+    if v is None or v == "" or isinstance(v, bool):
+        return default
+    try:
+        f = float(v)
+    except (TypeError, ValueError):
+        return default
+    return f if math.isfinite(f) else default
+
+
 LEGACY_LUKB_DISCLAIMER = (
     "Diese Publikation dient ausschliesslich Informations- und Marketingzwecken der "
     "Luzerner Kantonalbank AG (LUKB) und stellt keine Anlageberatung oder Empfehlung dar."
@@ -245,15 +255,7 @@ class ChartYAxisConfig(BaseModel):
     @field_validator("min", "max", "step", mode="before")
     @classmethod
     def validate_opt_float(cls, v: Any) -> Optional[float]:
-        if v is None or v == "":
-            return None
-        try:
-            f = float(v)
-            if math.isnan(f) or math.isinf(f):
-                return None
-            return f
-        except (ValueError, TypeError):
-            return None
+        return _safe_finite_float(v, default=None)
 
     @field_validator("step", mode="after")
     @classmethod
@@ -302,10 +304,8 @@ class ChartBlockBase(MarginAnchorBlockBase):
     @field_validator("chart_height_mm", mode="before")
     @classmethod
     def validate_chart_height_mm(cls, v: Any) -> int:
-        try:
-            val = int(round(float(v)))
-        except (ValueError, TypeError):
-            val = 36
+        f = _safe_finite_float(v, default=36.0)
+        val = int(round(f if f is not None else 36.0))
         val = max(20, min(120, val))
         if val % 2 != 0:
             val = int(round(val / 2.0) * 2)
@@ -355,12 +355,8 @@ class FigureBlock(MarginAnchorBlockBase):
     @field_validator("scale_pct", mode="before")
     @classmethod
     def validate_scale_pct(cls, v: Any) -> int:
-        if v is None or v == "":
-            return 100
-        try:
-            num = int(round(float(v) / 5.0) * 5)
-        except (TypeError, ValueError):
-            return 100
+        f = _safe_finite_float(v, default=100.0)
+        num = int(round((f if f is not None else 100.0) / 5.0) * 5)
         return max(75, min(100, num))
 
     @field_validator("scale_mode", mode="before")
@@ -405,10 +401,8 @@ class MapBlock(MarginAnchorBlockBase):
     @field_validator("chart_height_mm", mode="before")
     @classmethod
     def validate_chart_height_mm(cls, v: Any) -> int:
-        try:
-            val = int(round(float(v)))
-        except (ValueError, TypeError):
-            val = 80
+        f = _safe_finite_float(v, default=80.0)
+        val = int(round(f if f is not None else 80.0))
         return max(20, min(100, val))
 
 
@@ -640,13 +634,8 @@ class TableColumn(BaseModel):
     @field_validator("width", mode="before")
     @classmethod
     def validate_width(cls, v: Any) -> float:
-        if v is None or v == "":
-            return 100.0
-        try:
-            val = float(v)
-        except (TypeError, ValueError):
-            return 100.0
-        if math.isnan(val) or math.isinf(val) or val <= 0:
+        val = _safe_finite_float(v, default=100.0)
+        if val is None or val <= 0:
             return 100.0
         return max(0.1, min(100.0, round(val, 1)))
 
@@ -681,12 +670,8 @@ class TableCellBinding(BaseModel):
     @field_validator("decimals", mode="before")
     @classmethod
     def validate_binding_decimals(cls, v: Any) -> int:
-        if v is None or v == "":
-            return 2
-        try:
-            d = int(float(v))
-        except (TypeError, ValueError):
-            return 2
+        f = _safe_finite_float(v, default=2.0)
+        d = int(f if f is not None else 2.0)
         return max(0, min(8, d))
 
     @field_validator("prefix", "suffix", mode="before")
@@ -844,11 +829,8 @@ class TableBlock(MarginAnchorBlockBase):
         numeric_widths: list[float] = []
         for c in cols_list:
             if isinstance(c, dict) and c.get("width") is not None:
-                try:
-                    w = float(c["width"])
-                    numeric_widths.append(w if w > 0 else 1.0)
-                except (TypeError, ValueError):
-                    numeric_widths.append(1.0)
+                w = _safe_finite_float(c["width"], default=1.0)
+                numeric_widths.append(w if (w is not None and w > 0) else 1.0)
             else:
                 numeric_widths.append(1.0)
         total_w = sum(numeric_widths)
@@ -881,24 +863,33 @@ class TableBlock(MarginAnchorBlockBase):
     @field_validator("font_size_step", "row_spacing_step", mode="before")
     @classmethod
     def validate_font_size_step(cls, v: Any) -> int:
-        if v is None or v == "":
-            return 0
-        try:
-            step = int(float(v))
-        except (TypeError, ValueError):
-            return 0
+        f = _safe_finite_float(v, default=0.0)
+        step = int(f if f is not None else 0.0)
         if step >= 0:
             return 0
         if step <= -2:
             return -2
         return -1
 
-    @field_validator("columns", "rows", mode="before")
+    @field_validator("columns", mode="before")
     @classmethod
-    def validate_table_seqs(cls, v: Any) -> list[Any]:
+    def validate_table_columns(cls, v: Any) -> list[Any]:
         if isinstance(v, (list, tuple)):
-            return list(v)
+            return [c for c in v if isinstance(c, (dict, TableColumn))]
         return []
+
+    @field_validator("rows", mode="before")
+    @classmethod
+    def validate_table_rows(cls, v: Any) -> list[dict[str, str]]:
+        if not isinstance(v, (list, tuple)):
+            return []
+        cleaned_rows: list[dict[str, str]] = []
+        for row in v:
+            if isinstance(row, dict):
+                cleaned_rows.append(
+                    {str(k): ("" if cell is None else str(cell)) for k, cell in row.items()}
+                )
+        return cleaned_rows
 
 
 class CalloutBlock(BaseModel):
@@ -922,10 +913,8 @@ class SpacerBlock(BaseModel):
     @field_validator("height_mm", mode="before")
     @classmethod
     def validate_height_mm(cls, v: Any) -> int:
-        try:
-            val = int(round(float(v)))
-        except (ValueError, TypeError):
-            val = 8
+        f = _safe_finite_float(v, default=8.0)
+        val = int(round(f if f is not None else 8.0))
         val = max(2, min(80, val))
         if val % 2 != 0:
             val = int(round(val / 2.0) * 2)
@@ -1044,18 +1033,22 @@ class PublicationsBlock(BaseModel):
     @field_validator("items", mode="before")
     @classmethod
     def validate_publication_items(cls, v: Any) -> list[dict[str, Any]]:
+        from services.svg_sanitize import is_safe_url
+
         if not isinstance(v, (list, tuple)):
             return []
         cleaned = []
         for item in v:
             if isinstance(item, dict):
+                raw_url = str(item.get("url") or "").strip()
+                safe_url = raw_url if (not raw_url or is_safe_url(raw_url, allow_relative=True)) else ""
                 cleaned.append({
-                    "article_id": str(item.get("article_id", "")),
-                    "title": str(item.get("title", "")),
-                    "subtitle": str(item.get("subtitle", "")),
-                    "date": str(item.get("date", "")),
-                    "category": str(item.get("category", "")),
-                    "url": str(item.get("url", "")).strip(),
+                    "article_id": str(item.get("article_id") or ""),
+                    "title": str(item.get("title") or ""),
+                    "subtitle": str(item.get("subtitle") or ""),
+                    "date": str(item.get("date") or ""),
+                    "category": str(item.get("category") or ""),
+                    "url": safe_url,
                     "enabled": bool(item.get("enabled", True)),
                 })
         return cleaned
@@ -1159,6 +1152,15 @@ class MediaTextBlock(MarginAnchorBlockBase):
             raw_style = "plain"
         out["style_preset"] = raw_style
 
+        raw_layout = str(out.get("layout") or "full").strip().lower()
+        out["layout"] = raw_layout if raw_layout in ("column", "full") else "full"
+
+        mw = _safe_finite_float(out.get("media_width_pct"), default=30.0)
+        out["media_width_pct"] = max(15, min(70, int(round(mw if mw is not None else 30.0))))
+
+        aw = _safe_finite_float(out.get("aside_width_pct"), default=26.0)
+        out["aside_width_pct"] = max(15, min(45, int(round(aw if aw is not None else 26.0))))
+
         if out.get("full_position") is None:
             out["full_position"] = "inline"
 
@@ -1256,10 +1258,8 @@ class KpiCardsBlock(MarginAnchorBlockBase):
     def validate_columns_count(cls, v: Any) -> int:
         if v is None or v == "" or str(v).strip().lower() == "auto":
             return 0
-        try:
-            n = int(float(v))
-        except (TypeError, ValueError):
-            return 0
+        f = _safe_finite_float(v, default=0.0)
+        n = int(f if f is not None else 0.0)
         return max(0, min(4, n))
 
     @field_validator("style_preset", mode="before")
@@ -1333,7 +1333,8 @@ def parse_block(raw: dict[str, Any]) -> ContentBlock:
     btype = raw.get("type")
     if btype in _KNOWN_BLOCK_TYPES:
         return _DISCRIMINATED_BLOCK_ADAPTER.validate_python(raw)
-    return RichTextBlock.model_validate(raw)
+    fallback = {**raw, "type": "richtext"}
+    return RichTextBlock.model_validate(fallback)
 
 
 class ArticleDocument(BaseModel):

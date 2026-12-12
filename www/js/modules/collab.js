@@ -620,9 +620,11 @@
       if (msg.active_peers_by_article) state.activePeersByArticle = msg.active_peers_by_article;
       if (Array.isArray(msg.all_articles)) {
         state.allArticles = msg.all_articles;
-        const searchInp = document.getElementById("sidebar-search-input");
-        const activeFilterBtn = document.querySelector(".sidebar-filter-btn.active");
-        const hasFilter = (searchInp && searchInp.value.trim()) || (activeFilterBtn && activeFilterBtn.dataset.status !== "all");
+        const searchInp = document.getElementById("sidebar_search");
+        const statusSel = document.getElementById("sidebar_status_filter");
+        const hasFilter =
+          (searchInp && searchInp.value && searchInp.value.trim()) ||
+          (statusSel && statusSel.value && statusSel.value !== "all");
         if (!hasFilter) {
           state.sidebarArticles = msg.all_articles;
         }

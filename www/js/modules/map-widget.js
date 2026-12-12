@@ -557,6 +557,9 @@
     let activeLod = "50m";
     let currentTransform = null;
     let exportTimer = null;
+    let exportOriginArticleId = state.article ? state.article.id : "";
+    const featureGeomCache = new WeakMap();
+    const pointProjCache = new WeakMap();
 
     function getPalette() {
       return COLOR_PRESETS[cfg.color_preset] || COLOR_PRESETS.lukb_classic;
@@ -684,8 +687,9 @@
         .attr("stroke-width", 3.8 / k)
         .attr("paint-order", "stroke");
       mapLayer.selectAll("g.map-custom-marker").each(function (d) {
-        if (d && isFinite(d._projX) && isFinite(d._projY)) {
-          placedBoxes.push(makeRightBox(d._projX, d._projY, d.label || "", 19.0, 4.8));
+        const p = d ? pointProjCache.get(d) : null;
+        if (p && isFinite(p.x) && isFinite(p.y)) {
+          placedBoxes.push(makeRightBox(p.x, p.y, d.label || "", 19.0, 4.8));
         }
       });
 
@@ -705,16 +709,20 @@
         });
         countryNodes.sort(function (a, b) {
           if (a.hi !== b.hi) return a.hi ? -1 : 1;
-          return (b.d._area || 0) - (a.d._area || 0);
+          const ga = featureGeomCache.get(a.d);
+          const gb = featureGeomCache.get(b.d);
+          return ((gb && gb.area) || 0) - ((ga && ga.area) || 0);
         });
         countryNodes.forEach(function (item) {
           const d = item.d;
-          const area = d._area || 0;
-          if (area * k * k < 180 || !d._centroid || !isFinite(d._centroid[0])) {
+          const geom = featureGeomCache.get(d);
+          const area = (geom && geom.area) || 0;
+          const centroid = geom && geom.centroid;
+          if (area * k * k < 180 || !centroid || !isFinite(centroid[0])) {
             item.el.setAttribute("opacity", "0");
             return;
           }
-          const box = makeCenteredBox(d._centroid[0], d._centroid[1], getCountryDeName(d), 19.0);
+          const box = makeCenteredBox(centroid[0], centroid[1], getCountryDeName(d), 19.0);
           if (overlapsAny(box)) {
             item.el.setAttribute("opacity", "0");
           } else {
@@ -741,15 +749,16 @@
       cityNodes.sort(function (a, b) { return (a.d.tier || 3) - (b.d.tier || 3); });
       cityNodes.forEach(function (item) {
         const d = item.d;
+        const p = d ? pointProjCache.get(d) : null;
         const zoomOk = cfg.show_cities &&
           !(d.tier === 1 && k < 1.5) &&
           !(d.tier === 2 && k < 2.6) &&
           !(d.tier === 3 && k < 5.5);
-        if (!zoomOk || !isFinite(d._projX) || !isFinite(d._projY)) {
+        if (!zoomOk || !p || !isFinite(p.x) || !isFinite(p.y)) {
           item.el.style.display = "none";
           return;
         }
-        const box = makeRightBox(d._projX, d._projY, d.name, 17.0, 3.2);
+        const box = makeRightBox(p.x, p.y, d.name, 17.0, 3.2);
         if (overlapsAny(box)) {
           item.el.style.display = "none";
         } else {
@@ -766,11 +775,12 @@
 
       if (cfg.show_oceans) {
         oceanSel.each(function (d) {
-          if ((d.tier === 2 && k < 1.8) || !isFinite(d._projX) || !isFinite(d._projY)) {
+          const p = d ? pointProjCache.get(d) : null;
+          if ((d.tier === 2 && k < 1.8) || !p || !isFinite(p.x) || !isFinite(p.y)) {
             this.setAttribute("opacity", "0");
             return;
           }
-          const box = makeCenteredBox(d._projX, d._projY, d.name, 21.0);
+          const box = makeCenteredBox(p.x, p.y, d.name, 21.0);
           if (overlapsAny(box)) {
             this.setAttribute("opacity", "0");
           } else {
@@ -838,12 +848,10 @@
         .attr("transform", function (d) {
           const p = projection([d.lon, d.lat]);
           if (p) {
-            d._projX = p[0];
-            d._projY = p[1];
+            pointProjCache.set(d, { x: p[0], y: p[1] });
             return "translate(" + p[0].toFixed(2) + "," + p[1].toFixed(2) + ")";
           }
-          d._projX = NaN;
-          d._projY = NaN;
+          pointProjCache.set(d, { x: NaN, y: NaN });
           return "translate(-9999,-9999)";
         })
         .style("cursor", "pointer")
@@ -1022,7 +1030,8 @@
     }
 
     function exportCurrentSvgToAsset() {
-      if (!svgEl || !geoRef || !currentTransform) return;
+      if (!svgEl || !svgEl.isConnected || !geoRef || !currentTransform) return;
+      if (!state.article || state.article.id !== exportOriginArticleId) return;
       const vw = viewport.clientWidth || BASE_W;
       const vh = viewport.clientHeight || cfg.viewport_height || 295;
       const colWidthMm = blk.layout === "full" ? 176 : 84;
@@ -1082,8 +1091,9 @@
         if (!features) return;
         cloneG.querySelectorAll(selector).forEach(function (el, idx) {
           const f = features[idx];
-          if (!f || !f._bounds) return;
-          const b = f._bounds;
+          const geom = f ? featureGeomCache.get(f) : null;
+          if (!geom || !geom.bounds) return;
+          const b = geom.bounds;
           if (b[1][0] < mapMinX || b[0][0] > mapMaxX || b[1][1] < mapMinY || b[0][1] > mapMaxY) {
             el.remove();
           }
@@ -1181,8 +1191,11 @@
 
     function scheduleExport() {
       statusBadge.textContent = "Aktualisiere Karte…";
+      exportOriginArticleId = state.article ? state.article.id : "";
       if (exportTimer) clearTimeout(exportTimer);
       exportTimer = setTimeout(exportCurrentSvgToAsset, 360);
+      if (!Array.isArray(state.mapExportTimers)) state.mapExportTimers = [];
+      state.mapExportTimers.push(exportTimer);
     }
 
     function applyRegionPreset(presetKey, animate) {
@@ -1274,9 +1287,9 @@
       const activeLakes = (activeLod === "10m" && geoRef.lakes10m) ? geoRef.lakes10m : geoRef.lakes;
       if (activeLakes && activeLakes.features) {
         activeLakes.features.forEach(function (f) {
-          if (!f._projCache || f._projCache !== cfg.projection) {
-            f._bounds = pathGen.bounds(f);
-            f._projCache = cfg.projection;
+          const existing = featureGeomCache.get(f);
+          if (!existing || existing.proj !== cfg.projection) {
+            featureGeomCache.set(f, { bounds: pathGen.bounds(f), proj: cfg.projection });
           }
         });
         mapLayer.selectAll("path.map-lake")
@@ -1292,9 +1305,9 @@
       const activeRivers = (activeLod === "10m" && geoRef.rivers10m) ? geoRef.rivers10m : geoRef.rivers;
       if (activeRivers && activeRivers.features) {
         activeRivers.features.forEach(function (f) {
-          if (!f._projCache || f._projCache !== cfg.projection) {
-            f._bounds = pathGen.bounds(f);
-            f._projCache = cfg.projection;
+          const existing = featureGeomCache.get(f);
+          if (!existing || existing.proj !== cfg.projection) {
+            featureGeomCache.set(f, { bounds: pathGen.bounds(f), proj: cfg.projection });
           }
         });
         mapLayer.selectAll("path.map-river")
@@ -1308,23 +1321,27 @@
 
       // Länder-Labels & Bounding-Boxes für schnelles Culling vorberechnen
       activeFeatures.forEach(function (f) {
-        if (!f._projCache || f._projCache !== cfg.projection) {
-          f._area = pathGen.area(f) || 0;
-          f._centroid = pathGen.centroid(f);
-          f._bounds = pathGen.bounds(f);
-          f._projCache = cfg.projection;
+        const existing = featureGeomCache.get(f);
+        if (!existing || existing.proj !== cfg.projection) {
+          featureGeomCache.set(f, {
+            area: pathGen.area(f) || 0,
+            centroid: pathGen.centroid(f),
+            bounds: pathGen.bounds(f),
+            proj: cfg.projection,
+          });
         }
       });
 
       mapLayer.selectAll("text.map-country-label")
         .data(activeFeatures.filter(function (f) {
-          return f._centroid && isFinite(f._centroid[0]) && isFinite(f._centroid[1]);
+          const g = featureGeomCache.get(f);
+          return g && g.centroid && isFinite(g.centroid[0]) && isFinite(g.centroid[1]);
         }))
         .enter()
         .append("text")
         .attr("class", "map-country-label")
-        .attr("x", function (d) { return d._centroid[0]; })
-        .attr("y", function (d) { return d._centroid[1]; })
+        .attr("x", function (d) { return featureGeomCache.get(d).centroid[0]; })
+        .attr("y", function (d) { return featureGeomCache.get(d).centroid[1]; })
         .attr("text-anchor", "middle")
         .attr("font-weight", "500")
         .attr("pointer-events", "none")
@@ -1338,12 +1355,12 @@
         .attr("class", "map-ocean-label")
         .attr("x", function (d) {
           const p = projection([d.lon, d.lat]);
-          d._projX = p ? p[0] : NaN;
-          d._projY = p ? p[1] : NaN;
+          pointProjCache.set(d, { x: p ? p[0] : NaN, y: p ? p[1] : NaN });
           return p ? p[0] : -9999;
         })
         .attr("y", function (d) {
-          return isFinite(d._projY) ? d._projY : -9999;
+          const p = pointProjCache.get(d);
+          return p && isFinite(p.y) ? p.y : -9999;
         })
         .attr("text-anchor", "middle")
         .attr("font-style", "italic")
@@ -1359,12 +1376,10 @@
         .attr("transform", function (d) {
           const p = projection([d.lon, d.lat]);
           if (p) {
-            d._projX = p[0];
-            d._projY = p[1];
+            pointProjCache.set(d, { x: p[0], y: p[1] });
             return "translate(" + p[0].toFixed(2) + "," + p[1].toFixed(2) + ")";
           }
-          d._projX = NaN;
-          d._projY = NaN;
+          pointProjCache.set(d, { x: NaN, y: NaN });
           return "translate(-9999,-9999)";
         })
         .attr("pointer-events", "none");
@@ -1496,12 +1511,19 @@
           statusBadge.textContent = "Fehler beim Laden der Kartendaten";
         });
 
-      window.addEventListener("lukb_geo_extras_ready", function () {
+      function onGeoExtrasReady() {
+        if (!svgEl || !svgEl.isConnected) {
+          window.removeEventListener("lukb_geo_extras_ready", onGeoExtrasReady);
+          return;
+        }
         if (geoRef) {
           renderMapFeatures();
-          scheduleExport();
+          if (!blk.asset_id) {
+            scheduleExport();
+          }
         }
-      });
+      }
+      window.addEventListener("lukb_geo_extras_ready", onGeoExtrasReady);
     } else {
       statusBadge.textContent = "D3 / TopoJSON nicht geladen";
     }

@@ -14,7 +14,7 @@ import bisect
 import calendar
 import math
 import statistics
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 from typing import Any, Iterable, Sequence
 
 METRIC_LABELS: dict[str, str] = {
@@ -56,6 +56,9 @@ def _ensure_clean_sorted_points(
     Filtert ungültige Werte (`None`, `NaN`, `Inf`) und Daten nach `max_date` heraus
     und stellt aufsteigende Datumssortierung sicher.
     """
+    if isinstance(max_date, datetime):
+        max_date = max_date.date()
+
     cleaned: list[tuple[date, float]] = []
     already_sorted = True
     prev_dt: date | None = None
@@ -64,7 +67,9 @@ def _ensure_clean_sorted_points(
         if not pt or len(pt) < 2:
             continue
         dt, raw_val = pt[0], pt[1]
-        if not isinstance(dt, date) or raw_val is None:
+        if isinstance(dt, datetime):
+            dt = dt.date()
+        if not isinstance(dt, date) or raw_val is None or isinstance(raw_val, bool):
             continue
         if max_date is not None and dt > max_date:
             continue
@@ -107,9 +112,15 @@ def _last_point_on_or_before(points: Sequence[tuple[date, float]], cutoff_inclus
 
 
 def _pct_change(current_val: float, ref_val: float | None) -> float | None:
-    if ref_val is None or ref_val == 0.0:
+    if (
+        ref_val is None
+        or not math.isfinite(ref_val)
+        or not math.isfinite(current_val)
+        or math.isclose(ref_val, 0.0, abs_tol=1e-12)
+    ):
         return None
-    return ((current_val / ref_val) - 1.0) * 100.0
+    pct = ((current_val / ref_val) - 1.0) * 100.0
+    return pct if math.isfinite(pct) else None
 
 
 def compute_metric(
@@ -428,7 +439,9 @@ def compute_lookback_start_date(
     Berechnet ein vorverlagertes `start_date` für die DB-Abfrage, damit auch für die
     ersten Datenpunkte im Chart genügend Vorperioden-Werte für %Chg / AbsChg geladen werden.
     """
-    if isinstance(start_date, date):
+    if isinstance(start_date, datetime):
+        base_dt = start_date.date()
+    elif isinstance(start_date, date):
         base_dt = start_date
     else:
         try:
