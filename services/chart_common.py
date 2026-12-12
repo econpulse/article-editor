@@ -482,6 +482,27 @@ FONT_HEADING = _build_svg_font_stack(
     "sans-serif",
 )
 
+# Zentrale Typografie- und Farbkonstanten für alle Chart-Typen (SVG-Breite 680 px)
+CHART_COLOR_TEXT = "#1A2433"   # Anthrazit (entspricht lukb-text)
+CHART_COLOR_NAVY = "#002855"   # LUKB-Dunkelblau (entspricht lukb-navy)
+CHART_COLOR_MUTED = "#5A687C"  # Sekundärtext / Zahlen- & Datumsachsen (entspricht lukb-muted)
+
+CHART_LEGEND_COLOR = CHART_COLOR_TEXT
+CHART_AXIS_COLOR = CHART_COLOR_MUTED
+CHART_CATEGORY_COLOR = CHART_COLOR_NAVY
+
+CHART_LEGEND_FONT_SIZE_COLUMN = 20.5
+CHART_LEGEND_FONT_SIZE_PAGE = 14.0
+CHART_AXIS_FONT_SIZE_COLUMN = CHART_LEGEND_FONT_SIZE_COLUMN
+CHART_AXIS_FONT_SIZE_PAGE = CHART_LEGEND_FONT_SIZE_PAGE
+
+
+def get_chart_font_sizes(is_column_layout: bool) -> tuple[float, float]:
+    """Liefert `(axis_font_size, legend_font_size)` einheitlich für `column` bzw. `page` Layout."""
+    if is_column_layout:
+        return CHART_AXIS_FONT_SIZE_COLUMN, CHART_LEGEND_FONT_SIZE_COLUMN
+    return CHART_AXIS_FONT_SIZE_PAGE, CHART_LEGEND_FONT_SIZE_PAGE
+
 _FONT_MIME_FORMATS: dict[str, tuple[str, str]] = {
     ".woff2": ("font/woff2", "woff2"),
     ".woff": ("font/woff", "woff"),
@@ -1180,8 +1201,7 @@ def render_timeseries_svg(
 
         return (min(y_cands) if y_cands else 0.0), (max(y_cands) if y_cands else 100.0)
 
-    axis_font_size = 22.5 if is_column_layout else 14.5
-    legend_font_size = 20.5 if is_column_layout else 14.0
+    axis_font_size, legend_font_size = get_chart_font_sizes(is_column_layout)
     show_legend = resolve_show_legend(block_data)
     explicit_leg_cols = resolve_explicit_legend_columns(block_data)
     legend_row_gap = 29.0 if is_column_layout else 22.0
@@ -1318,7 +1338,7 @@ def render_timeseries_svg(
     y_text_offset = 7.0 if is_column_layout else 5.0
     if has_left_axis:
         svg_parts.append(
-            f'  <g font-family="{FONT_BODY}" font-weight="{FONT_WEIGHT_BODY}" font-size="{axis_font_size}" fill="#5A687C" text-anchor="end">'
+            f'  <g font-family="{FONT_BODY}" font-weight="{FONT_WEIGHT_BODY}" font-size="{axis_font_size}" fill="{CHART_AXIS_COLOR}" text-anchor="end">'
         )
         for tick, raw_lbl in zip(y_ticks_left, y_tick_labels_left):
             ty = y_px_for("left", tick)
@@ -1329,7 +1349,7 @@ def render_timeseries_svg(
 
     if has_right_axis:
         svg_parts.append(
-            f'  <g font-family="{FONT_BODY}" font-weight="{FONT_WEIGHT_BODY}" font-size="{axis_font_size}" fill="#5A687C" text-anchor="start">'
+            f'  <g font-family="{FONT_BODY}" font-weight="{FONT_WEIGHT_BODY}" font-size="{axis_font_size}" fill="{CHART_AXIS_COLOR}" text-anchor="start">'
         )
         for tick, raw_lbl in zip(y_ticks_right, y_tick_labels_right):
             ty = y_px_for("right", tick)
@@ -1345,7 +1365,7 @@ def render_timeseries_svg(
         x_ticks_data = _compute_pretty_x_axis_ticks(min_date, max_date, is_column_layout)
     x_label_max_right = float(svg_w) if not has_right_axis else plot_right
     svg_parts.append(
-        f'  <g font-family="{FONT_BODY}" font-weight="{FONT_WEIGHT_BODY}" font-size="{axis_font_size}" fill="#5A687C">'
+        f'  <g font-family="{FONT_BODY}" font-weight="{FONT_WEIGHT_BODY}" font-size="{axis_font_size}" fill="{CHART_AXIS_COLOR}">'
     )
     for idx_t, (dt, lbl_raw) in enumerate(x_ticks_data):
         tx = x_px(dt)
@@ -1545,7 +1565,7 @@ def render_timeseries_svg(
     # Legende
     if show_legend and legend_layout and legend_layout.items:
         svg_parts.append(
-            f'  <g font-family="{FONT_HEADING}" font-weight="{FONT_WEIGHT_HEADING}" font-size="{legend_font_size}" fill="#1A2433">'
+            f'  <g font-family="{FONT_HEADING}" font-weight="{FONT_WEIGHT_HEADING}" font-size="{legend_font_size}" fill="{CHART_LEGEND_COLOR}">'
         )
         for idx, s in enumerate(resolved_series):
             leg_item = legend_layout.items[idx]

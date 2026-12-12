@@ -1240,6 +1240,55 @@ def test_adaptive_legend_wrapping_and_column_downgrade():
     assert "45.0 %" in svg_donut_right
 
 
+def test_unified_chart_axis_sizes_and_legend_colors():
+    """Prüft einheitliche Zahlen-Achsengrösse (= Legende) und einheitliche Legendenfarbe (#1A2433) über alle Charttypen."""
+    from services.chart_common import (
+        CHART_AXIS_COLOR,
+        CHART_AXIS_FONT_SIZE_COLUMN,
+        CHART_AXIS_FONT_SIZE_PAGE,
+        CHART_LEGEND_COLOR,
+        CHART_LEGEND_FONT_SIZE_COLUMN,
+        CHART_LEGEND_FONT_SIZE_PAGE,
+    )
+
+    assert CHART_LEGEND_COLOR == "#1A2433"
+    assert CHART_AXIS_COLOR == "#5A687C"
+    assert CHART_AXIS_FONT_SIZE_COLUMN == CHART_LEGEND_FONT_SIZE_COLUMN == 20.5
+    assert CHART_AXIS_FONT_SIZE_PAGE == CHART_LEGEND_FONT_SIZE_PAGE == 14.0
+
+    tsv_ts = "Datum\tA\tB\n2024-01-01\t10\t20\n2024-02-01\t15\t25\n"
+    tsv_cat = "Kat\tA\tB\nX\t10\t20\nY\t15\t25\n"
+    tsv_pie = "Kat\tAnteil\nA\t60\nB\t40\n"
+
+    for layout, exp_size in (("column", "20.5"), ("full", "14.0")):
+        svg_ts = generate_custom_chart_svg(
+            {"id": f"u_ts_{layout}", "type": "custom_chart", "chart_type": "timeseries", "layout": layout, "raw_tsv": tsv_ts},
+            embed_fonts=False,
+        )
+        assert f'font-size="{exp_size}" fill="{CHART_AXIS_COLOR}"' in svg_ts
+        assert f'font-size="{exp_size}" fill="{CHART_LEGEND_COLOR}"' in svg_ts
+
+        svg_bar_v = generate_custom_chart_svg(
+            {"id": f"u_bv_{layout}", "type": "custom_chart", "chart_type": "category_bar", "orientation": "vertical", "layout": layout, "raw_tsv": tsv_cat},
+            embed_fonts=False,
+        )
+        assert f'font-size="{exp_size}" fill="{CHART_AXIS_COLOR}"' in svg_bar_v
+        assert f'font-size="{exp_size}" fill="{CHART_LEGEND_COLOR}"' in svg_bar_v
+
+        svg_bar_h = generate_custom_chart_svg(
+            {"id": f"u_bh_{layout}", "type": "custom_chart", "chart_type": "category_bar", "orientation": "horizontal", "layout": layout, "raw_tsv": tsv_cat},
+            embed_fonts=False,
+        )
+        assert f'font-size="{exp_size}" fill="{CHART_AXIS_COLOR}"' in svg_bar_h
+        assert f'font-size="{exp_size}" fill="{CHART_LEGEND_COLOR}"' in svg_bar_h
+
+        svg_donut = generate_custom_chart_svg(
+            {"id": f"u_dn_{layout}", "type": "custom_chart", "chart_type": "doughnut", "layout": layout, "raw_tsv": tsv_pie},
+            embed_fonts=False,
+        )
+        assert f'font-size="{exp_size}" fill="{CHART_LEGEND_COLOR}"' in svg_donut
+
+
 if __name__ == "__main__":
     test_parsing_helpers()
     test_auto_detection()

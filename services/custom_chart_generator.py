@@ -22,6 +22,9 @@ from datetime import date
 from typing import Any
 
 from services.chart_common import (
+    CHART_AXIS_COLOR,
+    CHART_CATEGORY_COLOR,
+    CHART_LEGEND_COLOR,
     FONT_BODY,
     FONT_HEADING,
     LegendLayout,
@@ -34,6 +37,7 @@ from services.chart_common import (
     compute_plot_height_px,
     extract_series_chart_types,
     format_axis_ticks,
+    get_chart_font_sizes,
     layout_legend_items,
     normalize_y_axis_config,
     parse_flexible_date,
@@ -224,8 +228,8 @@ def _render_doughnut_pie_svg(
     legend_cols = resolve_legend_columns(block_data, default_columns=1 if is_legend_right else 2)
     explicit_leg_cols = resolve_explicit_legend_columns(block_data)
 
-    # Typografie abgestimmt auf Corporate Design: Legende darf nicht kleiner sein als Untertitel/Quelle (mind. 20.5 im Column-Layout)
-    font_size_cat = 20.5 if is_column else 14.0
+    # Typografie abgestimmt auf Corporate Design über zentrale Konstanten
+    _, font_size_cat = get_chart_font_sizes(is_column)
     font_size_val = 19.5 if is_column else 13.5
     row_height = 29.0 if is_column else 24.0
 
@@ -426,8 +430,8 @@ def _render_doughnut_pie_svg(
         if len(lines) <= 1:
             safe_lbl = html.escape(raw_lbl)
             return (
-                f'    <text x="{x_pos:.1f}" y="{y_pos:.1f}" font-size="{font_size_cat}" fill="#002855" font-family="{FONT_HEADING}">'
-                f'{safe_lbl} <tspan font-family="{FONT_BODY}" fill="#5A687C">{pct_suffix}</tspan></text>'
+                f'    <text x="{x_pos:.1f}" y="{y_pos:.1f}" font-size="{font_size_cat}" fill="{CHART_LEGEND_COLOR}" font-family="{FONT_HEADING}">'
+                f'{safe_lbl} <tspan font-family="{FONT_BODY}" fill="{CHART_AXIS_COLOR}">{pct_suffix}</tspan></text>'
             )
         tspans: list[str] = []
         for l_i, line in enumerate(lines):
@@ -437,16 +441,16 @@ def _render_doughnut_pie_svg(
                 if prefix:
                     tspans.append(f'<tspan x="{x_pos:.1f}" dy="{dy_attr}">{html.escape(prefix)}</tspan>')
                     tspans.append(
-                        f'<tspan font-family="{FONT_BODY}" fill="#5A687C">{html.escape(pct_suffix)}</tspan>'
+                        f'<tspan font-family="{FONT_BODY}" fill="{CHART_AXIS_COLOR}">{html.escape(pct_suffix)}</tspan>'
                     )
                 else:
                     tspans.append(
-                        f'<tspan x="{x_pos:.1f}" dy="{dy_attr}" font-family="{FONT_BODY}" fill="#5A687C">{html.escape(pct_suffix)}</tspan>'
+                        f'<tspan x="{x_pos:.1f}" dy="{dy_attr}" font-family="{FONT_BODY}" fill="{CHART_AXIS_COLOR}">{html.escape(pct_suffix)}</tspan>'
                     )
             else:
                 tspans.append(f'<tspan x="{x_pos:.1f}" dy="{dy_attr}">{html.escape(line)}</tspan>')
         return (
-            f'    <text x="{x_pos:.1f}" y="{y_pos:.1f}" font-size="{font_size_cat}" fill="#002855" font-family="{FONT_HEADING}">'
+            f'    <text x="{x_pos:.1f}" y="{y_pos:.1f}" font-size="{font_size_cat}" fill="{CHART_LEGEND_COLOR}" font-family="{FONT_HEADING}">'
             f'{"".join(tspans)}</text>'
         )
 
@@ -633,7 +637,7 @@ def _build_category_chart_legend(
         if len(leg_item.lines) <= 1:
             safe_lbl = html.escape(leg_item.lines[0] if leg_item.lines else raw_lbl)
             legend_elements.append(
-                f'    <text x="{text_x:.1f}" y="{ly:.1f}" font-size="{legend_font_size}" fill="#002855" font-family="{FONT_HEADING}">'
+                f'    <text x="{text_x:.1f}" y="{ly:.1f}" font-size="{legend_font_size}" fill="{CHART_LEGEND_COLOR}" font-family="{FONT_HEADING}">'
                 f'{safe_lbl}</text>'
             )
         else:
@@ -642,7 +646,7 @@ def _build_category_chart_legend(
                 for l_i, line in enumerate(leg_item.lines)
             ]
             legend_elements.append(
-                f'    <text x="{text_x:.1f}" y="{ly:.1f}" font-size="{legend_font_size}" fill="#002855" font-family="{FONT_HEADING}">'
+                f'    <text x="{text_x:.1f}" y="{ly:.1f}" font-size="{legend_font_size}" fill="{CHART_LEGEND_COLOR}" font-family="{FONT_HEADING}">'
                 f'{"".join(tspans)}</text>'
             )
 
@@ -694,8 +698,7 @@ def _render_vertical_category_bar_svg(
     y_step = y_ticks[1] - y_ticks[0] if len(y_ticks) > 1 else 1.0
 
     # Geometrie & Typografie
-    axis_font_size = 20.5 if is_column else 14.0
-    legend_font_size = 20.5 if is_column else 14.0
+    axis_font_size, legend_font_size = get_chart_font_sizes(is_column)
 
     y_tick_labels = format_axis_ticks(y_ticks, y_step)
     max_y_label_w = max(
@@ -753,7 +756,7 @@ def _render_vertical_category_bar_svg(
             safe_line = html.escape(line_txt)
             x_axis_labels.append(
                 f'    <text x="{center_x:.1f}" y="{line_y:.1f}" text-anchor="middle" '
-                f'font-size="{cat_label_font_size}" fill="#002855" font-family="{FONT_HEADING}">{safe_line}</text>'
+                f'font-size="{cat_label_font_size}" fill="{CHART_CATEGORY_COLOR}" font-family="{FONT_HEADING}">{safe_line}</text>'
             )
 
         if bar_mode == "stacked":
@@ -826,7 +829,7 @@ def _render_vertical_category_bar_svg(
             f'  <line x1="{plot_left:.1f}" y1="{yp:.1f}" x2="{plot_right:.1f}" y2="{yp:.1f}" stroke="{line_col}" stroke-width="{stroke_w}"/>'
         )
         svg_parts.append(
-            f'  <text x="{y_label_right_x:.1f}" y="{yp + 6:.1f}" text-anchor="end" font-size="{axis_font_size}" fill="#5A687C">{lbl}</text>'
+            f'  <text x="{y_label_right_x:.1f}" y="{yp + 6:.1f}" text-anchor="end" font-size="{axis_font_size}" fill="{CHART_AXIS_COLOR}">{lbl}</text>'
         )
 
     # Säulen & X-Labels
@@ -868,12 +871,12 @@ def _render_horizontal_bar_svg(
     x_span = max(1e-9, x_max - x_min)
     x_step = x_ticks[1] - x_ticks[0] if len(x_ticks) > 1 else 1.0
 
-    axis_font_size = 20.0 if is_column else 14.0
-    legend_font_size = 20.5 if is_column else 14.0
+    axis_font_size, legend_font_size = get_chart_font_sizes(is_column)
+    cat_label_font_size = 20.0 if is_column else 14.0
 
     # Breitenabschätzung der Kategorienamen auf der linken Seite
     max_cat_w = max(
-        (_estimate_label_width_px(cat["category"], axis_font_size) for cat in categories),
+        (_estimate_label_width_px(cat["category"], cat_label_font_size) for cat in categories),
         default=40.0,
     )
     plot_left = max(70.0, min(260.0, round(max_cat_w, 1) + 14.0))
@@ -906,7 +909,7 @@ def _render_horizontal_bar_svg(
 
         y_axis_labels.append(
             f'    <text x="{plot_left - 10:.1f}" y="{cat_center_y + 6:.1f}" text-anchor="end" '
-            f'font-size="{axis_font_size}" fill="#002855" font-family="{FONT_HEADING}">{safe_cat}</text>'
+            f'font-size="{cat_label_font_size}" fill="{CHART_CATEGORY_COLOR}" font-family="{FONT_HEADING}">{safe_cat}</text>'
         )
 
         n_series = len(active_series)
@@ -957,7 +960,7 @@ def _render_horizontal_bar_svg(
             f'  <line x1="{xp:.1f}" y1="{plot_top:.1f}" x2="{xp:.1f}" y2="{plot_bottom:.1f}" stroke="{line_col}" stroke-width="{stroke_w}"/>'
         )
         svg_parts.append(
-            f'  <text x="{xp:.1f}" y="{plot_bottom + 23:.1f}" text-anchor="middle" font-size="{axis_font_size - 1.5}" fill="#5A687C">{lbl}</text>'
+            f'  <text x="{xp:.1f}" y="{plot_bottom + 23:.1f}" text-anchor="middle" font-size="{axis_font_size}" fill="{CHART_AXIS_COLOR}">{lbl}</text>'
         )
 
     svg_parts.extend(bar_elements)
