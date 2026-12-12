@@ -230,10 +230,10 @@
         window.dispatchEvent(new CustomEvent("lukb_geo_extras_ready"));
       });
       Promise.all([
-        fetch("data/geo/lakes-10m.json").then(function (r) { return r.ok ? r.json() : null; }).catch(function () { return null; }),
+        fetch("data/geo/lakes-10m.json?v=2").then(function (r) { return r.ok ? r.json() : null; }).catch(function () { return null; }),
         fetch("data/geo/rivers-10m.json").then(function (r) { return r.ok ? r.json() : null; }).catch(function () { return null; }),
         fetch("data/geo/peaks-10m.json").then(function (r) { return r.ok ? r.json() : null; }).catch(function () { return null; }),
-        fetch("data/geo/places_de.json").then(function (r) { return r.ok ? r.json() : null; }).catch(function () { return null; }),
+        fetch("data/geo/places_de.json?v=2").then(function (r) { return r.ok ? r.json() : null; }).catch(function () { return null; }),
       ]).then(function (extras10) {
         if (extras10[0]) result.lakes10m = fixD3Winding(extras10[0]);
         if (extras10[1]) result.rivers10m = extras10[1];
@@ -271,6 +271,7 @@
     if (typeof c.viewport_height !== "number" || c.viewport_height < 160) c.viewport_height = Math.round(blk.chart_height_mm * 5.2);
     if (typeof c.show_labels !== "boolean") c.show_labels = true;
     if (typeof c.show_cities !== "boolean") c.show_cities = true;
+    if (typeof c.show_region_labels !== "boolean") c.show_region_labels = true;
     if (typeof c.show_oceans !== "boolean") c.show_oceans = true;
     if (typeof c.show_water_features !== "boolean") c.show_water_features = true;
     if (typeof c.show_relief !== "boolean") c.show_relief = true;
@@ -446,6 +447,7 @@
     }
     togglesWrap.appendChild(makeCheck("Länder", "show_labels"));
     togglesWrap.appendChild(makeCheck("Städte", "show_cities"));
+    togglesWrap.appendChild(makeCheck("Gebirge/Inseln", "show_region_labels"));
     togglesWrap.appendChild(makeCheck("Meere", "show_oceans"));
     togglesWrap.appendChild(makeCheck("Flüsse/Seen", "show_water_features"));
     toolbar.appendChild(togglesWrap);
@@ -853,15 +855,14 @@
       // Priorität 4: Inseln & geografische Regionen im aktuellen Ausschnitt
       const regionFontSize = 17.5 / k;
       const placedRegions = [];
-      if (cfg.show_labels || cfg.show_cities) {
+      if (cfg.show_region_labels) {
         const regionSource = (geoRef.places && geoRef.places.regions) || [];
         for (let i = 0; i < regionSource.length && placedRegions.length < 6; i++) {
           const r = regionSource[i];
-          const p = pointProjCache.get(r);
-          if (!p || !isInViewport(p.x, p.y)) continue;
+          if (!isInViewport(r._px, r._py)) continue;
           if (isIsolatedMode && !isPointInIsolatedCountries(r.lon, r.lat)) continue;
           if (k < 2.2 && r.scalerank > 2 && placedInViewportCount >= MIN_VIEWPORT_LABELS) continue;
-          const box = makeCenteredBox(p.x, p.y, r.name, 17.5);
+          const box = makeCenteredBox(r._px, r._py, r.name, 17.5);
           if (!overlapsAny(box)) {
             placedBoxes.push(box);
             placedRegions.push(r);
@@ -882,47 +883,49 @@
           .attr("font-weight", "500")
           .attr("pointer-events", "none")
           .merge(regSel)
-          .attr("x", function (d) { return pointProjCache.get(d).x; })
-          .attr("y", function (d) { return pointProjCache.get(d).y; })
+          .attr("x", function (d) { return d._px; })
+          .attr("y", function (d) { return d._py; })
           .attr("font-size", regionFontSize + "px")
           .attr("fill", pal.countryLabel)
           .attr("opacity", "0.88")
           .text(function (d) { return d.name; });
       }
 
-      // Priorität 5: Städte-Punkte & Labels (kontextabhängig nach Viewport-Relevanz & Mindestdichte)
+      // Priorität 5: Städte-Punkte & Labels (vorab sortiert nach Tier/Einwohner -> Single-Pass mit Early-Exit)
       const placedCities = [];
       if (cfg.show_cities) {
         const citySource = (geoRef.places && geoRef.places.cities && geoRef.places.cities.length > 0)
           ? geoRef.places.cities
           : (geoRef.labels.cities || []);
-        const visibleCities = [];
+        const MAX_CITIES_IN_VIEW = 18;
+        const fallbackCities = [];
         for (let i = 0; i < citySource.length; i++) {
           const c = citySource[i];
-          const p = pointProjCache.get(c);
-          if (!p || !isInViewport(p.x, p.y)) continue;
+          if (!isInViewport(c._px, c._py)) continue;
           if (isIsolatedMode && !isPointInIsolatedCountries(c.lon, c.lat)) continue;
-          visibleCities.push(c);
-        }
-        visibleCities.sort(function (a, b) {
-          const ta = a.tier || 3;
-          const tb = b.tier || 3;
-          if (ta !== tb) return ta - tb;
-          return (b.pop || 0) - (a.pop || 0);
-        });
-        const MAX_CITIES_IN_VIEW = 18;
-        for (let i = 0; i < visibleCities.length && placedCities.length < MAX_CITIES_IN_VIEW; i++) {
-          const c = visibleCities[i];
           const t = c.tier || 3;
           const tierZoomOk =
             !(t === 1 && k < 1.5) &&
             !(t === 2 && k < 2.6) &&
             !(t === 3 && k < 5.5) &&
             !(t >= 4 && k < 9.0);
-          // Wenn im aktuellen Ausschnitt noch zu wenige Labels stehen, kleinere Orte/Städte nachrücken lassen
-          if (!tierZoomOk && placedInViewportCount >= MIN_VIEWPORT_LABELS) continue;
-          const p = pointProjCache.get(c);
-          const box = makeRightBox(p.x, p.y, c.name, 17.0, 3.2);
+          if (!tierZoomOk) {
+            if (placedInViewportCount + fallbackCities.length < MIN_VIEWPORT_LABELS) {
+              fallbackCities.push(c);
+            }
+            continue;
+          }
+          const box = makeRightBox(c._px, c._py, c.name, 17.0, 3.2);
+          if (!overlapsAny(box)) {
+            placedBoxes.push(box);
+            placedCities.push(c);
+            placedInViewportCount += 1;
+            if (placedCities.length >= MAX_CITIES_IN_VIEW) break;
+          }
+        }
+        for (let i = 0; i < fallbackCities.length && placedInViewportCount < MIN_VIEWPORT_LABELS && placedCities.length < MAX_CITIES_IN_VIEW; i++) {
+          const c = fallbackCities[i];
+          const box = makeRightBox(c._px, c._py, c.name, 17.0, 3.2);
           if (!overlapsAny(box)) {
             placedBoxes.push(box);
             placedCities.push(c);
@@ -945,8 +948,7 @@
           .attr("font-weight", "400");
         const cityMerged = cityEnter.merge(citySel)
           .attr("transform", function (d) {
-            const p = pointProjCache.get(d);
-            return "translate(" + p.x.toFixed(2) + "," + p.y.toFixed(2) + ")";
+            return "translate(" + d._px.toFixed(2) + "," + d._py.toFixed(2) + ")";
           });
         cityMerged.select("circle.map-city-dot")
           .attr("r", dotR)
@@ -1622,8 +1624,12 @@
       // Inseln / Regionen & Städte für aktuelle Projektion vorprojizieren (DOM wird dynamisch pro Viewport befüllt)
       const regionSource = (geoRef.places && geoRef.places.regions) || [];
       regionSource.forEach(function (d) {
-        const p = projection([d.lon, d.lat]);
-        pointProjCache.set(d, p ? { x: p[0], y: p[1] } : { x: NaN, y: NaN });
+        if (d._proj !== cfg.projection) {
+          const p = projection([d.lon, d.lat]);
+          d._px = p ? p[0] : NaN;
+          d._py = p ? p[1] : NaN;
+          d._proj = cfg.projection;
+        }
       });
       mapLayer.append("g").attr("class", "map-regions-layer");
 
@@ -1631,8 +1637,12 @@
         ? geoRef.places.cities
         : (geoRef.labels.cities || []);
       citySource.forEach(function (d) {
-        const p = projection([d.lon, d.lat]);
-        pointProjCache.set(d, p ? { x: p[0], y: p[1] } : { x: NaN, y: NaN });
+        if (d._proj !== cfg.projection) {
+          const p = projection([d.lon, d.lat]);
+          d._px = p ? p[0] : NaN;
+          d._py = p ? p[1] : NaN;
+          d._proj = cfg.projection;
+        }
       });
       mapLayer.append("g").attr("class", "map-cities-layer");
 
@@ -1679,6 +1689,7 @@
         return true;
       }
 
+      let zoomRafId = null;
       currentTransform = d3.zoomIdentity;
       zoomBehavior = d3.zoom()
         .scaleExtent([0.85, 120])
@@ -1689,10 +1700,20 @@
           cfg.tx = currentTransform.x;
           cfg.ty = currentTransform.y;
           checkLodSwitch(currentTransform.k);
-          updateStylesAndLabels();
+          if (!zoomRafId) {
+            zoomRafId = requestAnimationFrame(function () {
+              zoomRafId = null;
+              updateStylesAndLabels();
+            });
+          }
         })
         .on("end", function (event) {
+          if (zoomRafId) {
+            cancelAnimationFrame(zoomRafId);
+            zoomRafId = null;
+          }
           checkLodSwitch(currentTransform ? currentTransform.k : 1);
+          updateStylesAndLabels();
           updateHillshadeOverlay();
           if (event.sourceEvent) {
             markViewPending();
