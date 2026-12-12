@@ -4016,6 +4016,36 @@ table.cms-grid-editor td.is-db-bound.is-db-na .table-db-cell-badge {
   font-variant-numeric: tabular-nums;
 }
 
+.map-apply-view-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 12px;
+  font-weight: 500;
+  padding: 4px 10px;
+  border-radius: 4px;
+  border: 1px solid #B8C7D9;
+  background: #FFFFFF;
+  color: #002855;
+  cursor: pointer;
+}
+
+.map-apply-view-btn:hover {
+  background: #F0F9FF;
+  border-color: #009FE3;
+}
+
+.map-apply-view-btn.has-changes {
+  background: #002855;
+  border-color: #002855;
+  color: #FFFFFF;
+}
+
+.map-apply-view-btn.has-changes:hover {
+  background: #003A7A;
+  border-color: #003A7A;
+}
+
 .map-marker-add-btn {
   margin-left: auto;
   display: inline-flex;

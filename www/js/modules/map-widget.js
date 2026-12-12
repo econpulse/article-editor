@@ -355,6 +355,13 @@
     regionWrap.appendChild(regionSel);
     toolbar.appendChild(regionWrap);
 
+    const applyViewBtn = document.createElement("button");
+    applyViewBtn.type = "button";
+    applyViewBtn.className = "map-apply-view-btn";
+    applyViewBtn.textContent = "Ausschnitt übernehmen";
+    applyViewBtn.title = "Aktuellen Kartenausschnitt als SVG-Bild übernehmen und speichern";
+    toolbar.appendChild(applyViewBtn);
+
     // Projektion
     const projWrap = document.createElement("div");
     projWrap.className = "map-toolbar-group";
@@ -558,6 +565,15 @@
     let currentTransform = null;
     let exportTimer = null;
     let exportOriginArticleId = state.article ? state.article.id : "";
+
+    function markViewPending() {
+      applyViewBtn.classList.add("has-changes");
+      statusBadge.textContent = "Ausschnitt geändert – noch nicht übernommen";
+    }
+
+    function clearViewPending() {
+      applyViewBtn.classList.remove("has-changes");
+    }
     const featureGeomCache = new WeakMap();
     const pointProjCache = new WeakMap();
 
@@ -1185,6 +1201,7 @@
           base64_data: b64,
         });
       }
+      clearViewPending();
       statusBadge.textContent = "Gespeichert (" + Math.round(bytes.length / 1024) + " KB • 1:" + activeLod + ")";
       markDirty();
     }
@@ -1422,7 +1439,6 @@
               if ((currentTransform ? currentTransform.k : 1) >= 4.0 && activeLod !== "10m") {
                 activeLod = "10m";
                 renderMapFeatures();
-                scheduleExport();
               }
             }
           });
@@ -1449,8 +1465,7 @@
           checkLodSwitch(currentTransform ? currentTransform.k : 1);
           updateHillshadeOverlay();
           if (event.sourceEvent) {
-            scheduleExport();
-            markDirty();
+            markViewPending();
           }
         });
 
@@ -1529,11 +1544,18 @@
     }
 
     // Toolbar-Events
+    applyViewBtn.addEventListener("click", function () {
+      if (exportTimer) {
+        clearTimeout(exportTimer);
+        exportTimer = null;
+      }
+      exportCurrentSvgToAsset();
+    });
+
     regionSel.addEventListener("change", function () {
       if (regionSel.value) {
         applyRegionPreset(regionSel.value, true);
-        scheduleExport();
-        markDirty();
+        markViewPending();
       }
     });
 
@@ -1557,7 +1579,7 @@
       ev.stopPropagation();
       if (d3Svg && zoomBehavior) {
         d3Svg.transition().duration(200).call(zoomBehavior.scaleBy, 1.45);
-        scheduleExport();
+        markViewPending();
       }
     });
 
@@ -1565,14 +1587,14 @@
       ev.stopPropagation();
       if (d3Svg && zoomBehavior) {
         d3Svg.transition().duration(200).call(zoomBehavior.scaleBy, 1 / 1.45);
-        scheduleExport();
+        markViewPending();
       }
     });
 
     zoomResetBtn.addEventListener("click", function (ev) {
       ev.stopPropagation();
       applyRegionPreset("europe", true);
-      scheduleExport();
+      markViewPending();
     });
 
     // Zeile 5: Höheneinstellung (wie bei Zeitreihen-Charts) & Synchronisation mit Kartenfenster
