@@ -187,7 +187,7 @@ def test_import_docx_header_metadata_optional():
 
 def test_import_unsupported_extension_raises():
     with pytest.raises(ValueError, match="Nicht unterstütztes Dateiformat"):
-        import_document_bytes(b"hello", filename="dokument.pdf")
+        import_document_bytes(b"hello", filename="dokument.rtf")
 
 
 def test_workflow_menu_and_handler_wired():

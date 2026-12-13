@@ -1,6 +1,6 @@
 """
-LUKB Investment Office — Dokumentenimport-Handler (.docx / .txt).
-Ermöglicht das Hochladen einer Word- oder Plain-Text-Datei über das Workflow-Menü
+LUKB Investment Office — Dokumentenimport-Handler (.docx / .txt / .pdf).
+Ermöglicht das Hochladen einer Word-, Plain-Text- oder PDF-Datei über das Workflow-Menü
 und legt daraus ein neues Dokument im zweispaltigen Standard-Template an.
 """
 
@@ -77,17 +77,9 @@ def register_import_handlers(
             )
         )
 
-    @reactive.effect
-    @reactive.event(input.btn_confirm_import_doc)
-    @guard_async_effect(logger, "Dokumentenimport ausführen", state)
-    async def _on_confirm_import_doc() -> None:
-        if not await is_state_active_authenticated(state):
-            ui.notification_show("Nicht authentifiziert: Bitte melden Sie sich an.", type="warning", duration=5)
-            return
-
-        file_infos = input.lukb_import_file()
+    async def _execute_document_import(file_infos: object, allowed_exts: tuple[str, ...], empty_msg: str) -> None:
         if not file_infos or not isinstance(file_infos, list):
-            ui.notification_show("Bitte wählen Sie zuerst eine .docx- oder .txt-Datei aus.", type="warning", duration=4)
+            ui.notification_show(empty_msg, type="warning", duration=4)
             return
 
         info = file_infos[0]
@@ -95,9 +87,10 @@ def register_import_handlers(
         datapath = str(info.get("datapath") or "")
         ext = Path(orig_name).suffix.lower()
 
-        if ext not in (".docx", ".txt"):
+        if ext not in allowed_exts:
+            allowed_label = ", ".join(allowed_exts)
             ui.notification_show(
-                f"Nicht unterstütztes Format '{ext or 'unbekannt'}'. Bitte .docx oder .txt wählen.",
+                f"Nicht unterstütztes Format '{ext or 'unbekannt'}'. Erlaubt: {allowed_label}.",
                 type="warning",
                 duration=5,
             )
@@ -189,3 +182,77 @@ def register_import_handlers(
             if len(result.warnings) > 3:
                 warn_text += f" (+{len(result.warnings) - 3} weitere Hinweise)"
             ui.notification_show(warn_text, type="warning", duration=8)
+
+    @reactive.effect
+    @reactive.event(input.btn_confirm_import_doc)
+    @guard_async_effect(logger, "Dokumentenimport ausführen", state)
+    async def _on_confirm_import_doc() -> None:
+        if not await is_state_active_authenticated(state):
+            ui.notification_show("Nicht authentifiziert: Bitte melden Sie sich an.", type="warning", duration=5)
+            return
+
+        await _execute_document_import(
+            input.lukb_import_file(),
+            (".docx", ".txt"),
+            "Bitte wählen Sie zuerst eine .docx- oder .txt-Datei aus.",
+        )
+
+    @reactive.effect
+    @reactive.event(input.lukb_open_pdf_import_modal)
+    @guard_async_effect(logger, "PDF-Import-Dialog öffnen", state)
+    async def _on_open_pdf_import_modal() -> None:
+        if not await is_state_active_authenticated(state):
+            ui.notification_show("Nicht authentifiziert: Bitte melden Sie sich an.", type="warning", duration=5)
+            return
+
+        ui.modal_show(
+            ui.modal(
+                ui.div(
+                    ui.p(
+                        "Wählen Sie eine PDF-Datei (.pdf) mit Textebene. "
+                        "Der Text wird automatisch spaltenweise eingelesen, Zahlenfilter sind aktiv, "
+                        "und es wird ein neues Dokument im zweispaltigen Standard-Layout angelegt.",
+                        style="font-size: 0.9rem; color: #334155; margin-bottom: 12px;",
+                    ),
+                    ui.p(
+                        "Erkannt werden Überschriften, Absätze, Aufzählungen sowie umrahmte/farbige Textfelder. "
+                        "Bilder, Tabellen und gescannte PDFs ohne Textebene werden nicht extrahiert.",
+                        style="font-size: 0.82rem; color: #64748b; margin-bottom: 14px;",
+                    ),
+                    ui.input_file(
+                        "lukb_import_pdf_file",
+                        "PDF-Datei auswählen (.pdf)",
+                        accept=[".pdf"],
+                        multiple=False,
+                        button_label="PDF wählen...",
+                        placeholder="Keine PDF-Datei ausgewählt",
+                        width="100%",
+                    ),
+                ),
+                title="📄 PDF importieren",
+                easy_close=True,
+                footer=ui.div(
+                    ui.modal_button("Abbrechen", class_="btn-lukb btn-lukb-ghost"),
+                    ui.input_action_button(
+                        "btn_confirm_import_pdf",
+                        "PDF importieren & öffnen",
+                        class_="btn-lukb btn-lukb-primary",
+                    ),
+                    style="display:flex; gap:8px; justify-content:flex-end; width:100%;",
+                ),
+            )
+        )
+
+    @reactive.effect
+    @reactive.event(input.btn_confirm_import_pdf)
+    @guard_async_effect(logger, "PDF-Import ausführen", state)
+    async def _on_confirm_import_pdf() -> None:
+        if not await is_state_active_authenticated(state):
+            ui.notification_show("Nicht authentifiziert: Bitte melden Sie sich an.", type="warning", duration=5)
+            return
+
+        await _execute_document_import(
+            input.lukb_import_pdf_file(),
+            (".pdf",),
+            "Bitte wählen Sie zuerst eine .pdf-Datei aus.",
+        )

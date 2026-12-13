@@ -29,6 +29,8 @@ from schemas.article import (
     ArticleDocument,
     ArticleMetadata,
     AuthorItem,
+    BoxEndBlock,
+    BoxStartBlock,
     FigureBlock,
     HeadingBlock,
     RichTextBlock,
@@ -37,6 +39,7 @@ from schemas.article import (
     TableMerge,
 )
 from services.html_to_typst import sanitize_richtext_html
+from services.pdf_extractor import extract_pdf_bytes
 from services.svg_sanitize import sanitize_svg_bytes
 
 logger = logging.getLogger("lukb_cms.importer")
@@ -84,7 +87,7 @@ _SUPPORTED_IMAGE_MIMES: dict[str, str] = {
 _HEADING_STYLE_RE = re.compile(r"^(?:heading|überschrift)\s*(\d+)$", re.IGNORECASE)
 _ORDERED_LIST_STYLE_RE = re.compile(r"(?:number|num|numbered)", re.IGNORECASE)
 _TXT_HEADING_RE = re.compile(r"^(#{1,3})\s+(.+?)\s*$")
-_TXT_UL_RE = re.compile(r"^[-*•]\s+(.+)$")
+_TXT_UL_RE = re.compile(r"^[-*•▪–]\s+(.+)$")
 _TXT_OL_RE = re.compile(r"^\d+[.)]\s+(.+)$")
 
 _NS_A_BLIP = "{http://schemas.openxmlformats.org/drawingml/2006/main}blip"
@@ -828,6 +831,99 @@ def import_docx_bytes(
     return ImportResult(document=doc_model, warnings=warnings, stats=stats)
 
 
+def import_pdf_bytes(
+    data: bytes,
+    filename: str = "import.pdf",
+    template_id: str = DEFAULT_IMPORT_TEMPLATE_ID,
+    article_id: Optional[str] = None,
+    *,
+    columns: bool = True,
+    clean: bool = True,
+) -> ImportResult:
+    """Importiert eine PDF-Datei (.pdf) spaltenweise und mit Zahlenfilter in ein neues ArticleDocument."""
+    pdf_res = extract_pdf_bytes(data, filename=filename, columns=columns, clean=clean)
+
+    metadata = _empty_metadata()
+    if pdf_res.doc_title:
+        metadata.title = pdf_res.doc_title
+
+    blocks: list[dict[str, Any]] = []
+    warnings: list[str] = list(pdf_res.warnings)
+    stats = {"headings": 0, "paragraphs": 0, "figures": 0, "tables": 0, "skipped_images": 0}
+
+    active_box_key: Optional[tuple[int, int]] = None
+    pending_list_items: list[str] = []
+
+    def _flush_list() -> None:
+        nonlocal pending_list_items
+        if not pending_list_items:
+            return
+        items_html = "".join(f"<li>{html.escape(item)}</li>" for item in pending_list_items)
+        clean_html = sanitize_richtext_html(f"<ul>{items_html}</ul>")
+        if clean_html:
+            blocks.append(RichTextBlock(html=clean_html).model_dump())
+            stats["paragraphs"] += 1
+        pending_list_items = []
+
+    def _close_box() -> None:
+        nonlocal active_box_key
+        _flush_list()
+        if active_box_key is not None:
+            blocks.append(BoxEndBlock().model_dump())
+            active_box_key = None
+
+    for page_idx, page_blocks in enumerate(pdf_res.pages):
+        for blk in page_blocks:
+            text = (blk.get("text") or "").strip()
+            if not text:
+                continue
+
+            box_id = int(blk.get("box") or 0)
+            target_box_key = (page_idx, box_id) if box_id > 0 else None
+
+            if target_box_key != active_box_key:
+                _close_box()
+                if target_box_key is not None:
+                    blocks.append(BoxStartBlock().model_dump())
+                    active_box_key = target_box_key
+
+            typ = blk.get("typ") or "Text"
+            if typ == "Titel":
+                _flush_list()
+                if not metadata.title:
+                    metadata.title = text
+                blocks.append(HeadingBlock(level=2, text=text).model_dump())
+                stats["headings"] += 1
+                continue
+
+            m_ul = _TXT_UL_RE.match(text)
+            if m_ul:
+                pending_list_items.append(m_ul.group(1).strip())
+                continue
+
+            _flush_list()
+            clean_html = sanitize_richtext_html(f"<p>{html.escape(text)}</p>")
+            if clean_html:
+                blocks.append(RichTextBlock(html=clean_html).model_dump())
+                stats["paragraphs"] += 1
+
+    _close_box()
+
+    if not blocks:
+        warnings.append(
+            f"Die PDF-Datei '{filename}' enthielt keinen extrahierbaren Text (ggf. Scan ohne Textebene)."
+        )
+
+    doc_model = ArticleDocument(
+        id=article_id or str(uuid.uuid4()),
+        template_id=template_id,
+        status="draft",
+        metadata=metadata,
+        blocks=blocks,
+    )
+    return ImportResult(document=doc_model, warnings=warnings, stats=stats)
+
+
 def import_document_bytes(
     data: bytes,
     filename: str,
@@ -835,7 +931,7 @@ def import_document_bytes(
     article_id: Optional[str] = None,
     asset_saver: Optional[AssetSaver] = None,
 ) -> ImportResult:
-    """Einstiegspunkt für den Dokumentenimport anhand der Dateiendung (.docx oder .txt)."""
+    """Einstiegspunkt für den Dokumentenimport anhand der Dateiendung (.docx, .txt oder .pdf)."""
     ext = Path(filename or "").suffix.lower()
     if ext == ".docx":
         return import_docx_bytes(
@@ -852,4 +948,11 @@ def import_document_bytes(
             template_id=template_id,
             article_id=article_id,
         )
-    raise ValueError(f"Nicht unterstütztes Dateiformat '{ext or 'unbekannt'}'. Erlaubt sind .docx und .txt.")
+    if ext == ".pdf":
+        return import_pdf_bytes(
+            data=data,
+            filename=filename,
+            template_id=template_id,
+            article_id=article_id,
+        )
+    raise ValueError(f"Nicht unterstütztes Dateiformat '{ext or 'unbekannt'}'. Erlaubt sind .docx, .txt und .pdf.")

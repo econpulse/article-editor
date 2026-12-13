@@ -114,6 +114,15 @@ def header_ui() -> ui.Tag:
                         title="Word- (.docx) oder Plain-Text-Datei (.txt) als neues Dokument importieren",
                         onclick="if(window.Shiny&&window.Shiny.setInputValue){window.Shiny.setInputValue('lukb_open_import_modal',{ts:Date.now()},{priority:'event'});}",
                     ),
+                    ui.tags.button(
+                        ui.span("📄", class_="lukb-menu-icon"),
+                        ui.span("PDF importieren"),
+                        id="btn-open-import-pdf",
+                        type="button",
+                        class_="lukb-dropdown-item",
+                        title="PDF-Datei (.pdf) spaltenweise als neues Dokument importieren",
+                        onclick="if(window.Shiny&&window.Shiny.setInputValue){window.Shiny.setInputValue('lukb_open_pdf_import_modal',{ts:Date.now()},{priority:'event'});}",
+                    ),
                     ui.tags.div(class_="lukb-dropdown-divider"),
                     ui.tags.button(
                         ui.span("🛡", class_="lukb-menu-icon"),
