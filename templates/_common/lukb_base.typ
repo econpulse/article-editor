@@ -20,10 +20,21 @@
 #let lukb-surface = rgb("#F4F7FA")
 #let lukb-border = rgb("#D6DEE8")
 
+// LUKB Pilatus Club Exklusiv-Farbpalette (Private Banking)
+#let pilatus-berry-900 = rgb("#2F0823")
+#let pilatus-berry-700 = rgb("#590E40")
+#let pilatus-berry-500 = rgb("#7D1B54")
+#let pilatus-gold = rgb("#6A5646")
+#let pilatus-black = rgb("#000000")
+#let pilatus-anthrazit = rgb("#4D4D4D")
+#let pilatus-surface = rgb("#F9F7F8")
+#let pilatus-border = rgb("#DDD6DA")
+
 // Schriftfamilien gemäss LUKB Corporate Design Vorgabe
 #let font-body = ("Yoga Sans for LUKB Light", "Yoga Sans for LUKB", "Calibri Light", "Calibri", "Arial")
 #let font-heading = ("Yoga Sans for LUKB Medium", "Yoga Sans for LUKB", "Calibri", "Arial")
 #let font-bold = ("Yoga Sans for LUKB Bold", "Yoga Sans for LUKB", "Calibri", "Arial")
+#let font-serif = ("Yoga Serif for LUKB", "Yoga Serif", "Georgia", "Cambria", "Times New Roman")
 
 // A4 Seitengeometrie-Konstanten
 #let page-w = 595.28pt
@@ -412,6 +423,178 @@
 }
 
 // ============================================================================
+// Pilatus Club Exklusiv-Header & Pilatus-Relief (Vertikale Strichillustration)
+// ============================================================================
+
+#let render-lukb-logo-white(height: 24pt) = {
+  let svg-white = "<svg width=\"137\" height=\"32\" viewBox=\"0 0 137 32\" fill=\"none\" xmlns=\"http://www.w3.org/2000/svg\"><path d=\"M40.6068 4H42.7193V12.6632H46.78V14.4615H40.6055V4H40.6068ZM47.7399 11.6444V6.74325H49.7183V10.7446C49.7183 12.093 50.0027 12.9928 51.1717 12.9928C52.3407 12.9928 52.9997 11.9289 52.9997 10.5942V6.74188H54.9932V12.1668C54.9932 12.9764 54.9932 13.8161 55.0684 14.4602H53.1953C53.1652 14.1456 53.1351 13.6957 53.1351 13.1856H53.105C52.6101 13.9802 51.8157 14.6393 50.4525 14.6393C48.8186 14.6393 47.7399 13.455 47.7399 11.6417V11.6444ZM56.3427 12.7822C59.2194 9.50017 60.1792 8.52513 60.4636 8.24068H56.4781V6.74188H62.7415V8.34598C60.0288 11.494 59.0102 12.5579 58.6206 12.9477H62.8769V14.4615H56.3427V12.7822ZM63.5537 10.5641C63.5537 8.24068 65.0973 6.56274 67.4203 6.56274C69.7433 6.56274 70.807 7.89607 70.807 10.6844C70.807 10.8048 70.792 11.0591 70.7769 11.1644H65.6073C65.6374 12.3487 66.5958 13.1132 67.9904 13.1132C68.845 13.1132 69.5942 12.8889 70.2382 12.4841L70.2683 14.1333C69.6093 14.4479 68.7247 14.6434 67.7512 14.6434C65.219 14.6434 63.555 13.1597 63.555 10.5668L63.5537 10.5641ZM68.9626 9.78462C68.9626 8.52513 68.3336 7.98633 67.3437 7.98633C66.4591 7.98633 65.6798 8.5853 65.5758 9.78462H68.9626ZM72.1606 9.03521C72.1606 8.22564 72.1455 7.38598 72.0854 6.74188H73.9736C74.0037 7.0865 74.0337 7.79077 74.0337 8.2106H74.0638C74.4685 7.1918 75.1877 6.56137 76.2815 6.56137C76.5208 6.56137 76.7314 6.57641 76.9405 6.65162L76.8954 8.3747C76.6712 8.29949 76.4606 8.2694 76.2063 8.2694C74.8582 8.2694 74.1978 9.30325 74.1978 11.3121V14.4602H72.1592V9.03385L72.1606 9.03521ZM78.0002 9.14051C78.0002 8.39111 77.9851 7.5665 77.925 6.74188H79.8282C79.8583 7.07145 79.8884 7.62667 79.8884 8.03145H79.9185C80.4872 7.10154 81.3719 6.56274 82.4807 6.56274C84.5343 6.56274 85.2535 7.89607 85.2535 9.96513V14.4615H83.2751V10.7446C83.2751 9.26085 83.1999 8.16684 81.8818 8.16684C81.2228 8.16684 80.6226 8.57162 80.3081 9.1706C80.0839 9.60547 79.9786 10.2044 79.9786 10.9689V14.4615H78.0002V9.14051ZM86.5934 10.5641C86.5934 8.24068 88.1371 6.56274 90.4601 6.56274C92.7831 6.56274 93.8468 7.89607 93.8468 10.6844C93.8468 10.8048 93.8317 11.0591 93.8167 11.1644H88.6471C88.6772 12.3487 89.6356 13.1132 91.0302 13.1132C91.8848 13.1132 92.634 12.8889 93.278 12.4841L93.3081 14.1333C92.6491 14.4479 91.7644 14.6434 90.7909 14.6434C88.2588 14.6434 86.5948 13.1597 86.5948 10.5668L86.5934 10.5641ZM92.0037 9.78462C92.0037 8.52513 91.3748 7.98633 90.3849 7.98633C89.5003 7.98633 88.7209 8.5853 88.617 9.78462H92.0037ZM95.2017 9.03521C95.2017 8.22564 95.1867 7.38598 95.1265 6.74188H97.0147C97.0448 7.0865 97.0749 7.79077 97.0749 8.2106H97.105C97.5097 7.1918 98.2289 6.56137 99.3227 6.56137C99.562 6.56137 99.7725 6.57641 99.9817 6.65162L99.9366 8.3747C99.7124 8.29949 99.5018 8.2694 99.2475 8.2694C97.8994 8.2694 97.239 9.30325 97.239 11.3121V14.4602H95.2004V9.03385L95.2017 9.03521ZM40.6068 17.5385H42.7193V22.095H42.7493C43.1691 21.5549 44.1576 20.3268 44.5623 19.8468L46.5257 17.5385H49.1481L44.7278 22.4246L49.5679 28H46.7212L44.4133 25.1829C44.0236 24.7179 43.3045 23.7593 42.7493 22.9648H42.7193V28.0014H40.6068V17.5398V17.5385ZM49.6144 25.7518C49.6144 24.1327 51.0377 23.2342 53.5849 23.2342C53.8994 23.2342 54.3191 23.2492 54.6787 23.2793V23.2342C54.6637 22.08 54.11 21.5699 52.8657 21.5699C52.0563 21.5699 51.1867 21.8544 50.5127 22.2591L50.4375 20.7002C51.2168 20.2954 52.2956 20.1012 53.2103 20.1012C55.6085 20.1012 56.5519 21.3306 56.5519 23.2492C56.5519 23.8332 56.5218 24.9573 56.5218 25.5426C56.5218 26.4574 56.582 27.4913 56.6271 28H54.8743C54.8592 27.8797 54.8442 27.6103 54.8442 27.386C54.8442 27.2068 54.8592 26.9511 54.8743 26.7118H54.8442C54.3191 27.5815 53.481 28.1504 52.1917 28.1504C50.6932 28.1504 49.6144 27.2506 49.6144 25.7518ZM54.3943 25.827C54.5885 25.4824 54.7088 25.0174 54.7088 24.4485C54.4244 24.4185 54.274 24.4185 54.0498 24.4185C52.461 24.4185 51.5928 24.748 51.5928 25.6479C51.5928 26.3221 52.0276 26.6968 52.7919 26.6968C53.466 26.6968 54.0512 26.4274 54.3957 25.827H54.3943ZM58.2528 22.679C58.2528 21.9296 58.2377 21.105 58.1776 20.2803H60.0808C60.1109 20.6099 60.141 21.1651 60.141 21.5699H60.171C60.7398 20.64 61.6244 20.1012 62.7333 20.1012C64.7869 20.1012 65.5061 21.4345 65.5061 23.5036V28H63.5277V24.2831C63.5277 22.7993 63.4525 21.7053 62.1344 21.7053C61.4754 21.7053 60.8752 22.1101 60.5607 22.7091C60.3365 23.1439 60.2312 23.7429 60.2312 24.5074V28H58.2528V22.679ZM67.8674 25.1829V21.7655H66.3839V20.2817H67.8975V18.6626L69.7857 18.0185V20.2817H71.6287V21.7655H69.7857V24.7781C69.7857 25.9474 70.0099 26.4711 70.9847 26.4711C71.224 26.4711 71.4947 26.426 71.719 26.3508L71.7641 27.8947C71.3895 28.0301 70.8945 28.0889 70.3859 28.0889C68.618 28.0889 67.8687 27.2191 67.8687 25.1815L67.8674 25.1829ZM72.4081 24.1477C72.4081 21.6602 74.057 20.1012 76.529 20.1012C79.001 20.1012 80.5296 21.7053 80.5296 24.1627C80.5296 26.6202 78.8807 28.1791 76.4688 28.1791C74.057 28.1791 72.4081 26.545 72.4081 24.1477ZM78.4172 24.0875C78.4172 22.4985 77.683 21.585 76.4688 21.585C75.2547 21.585 74.5506 22.5149 74.5506 24.1627C74.5506 25.6766 75.2998 26.6503 76.4538 26.6503C77.6078 26.6503 78.4172 25.6766 78.4172 24.0875ZM81.875 22.679C81.875 21.9296 81.86 21.105 81.7998 20.2803H83.703C83.7331 20.6099 83.7632 21.1651 83.7632 21.5699H83.7933C84.3621 20.64 85.2467 20.1012 86.3555 20.1012C88.4092 20.1012 89.1284 21.4345 89.1284 23.5036V28H87.1499V24.2831C87.1499 22.7993 87.0747 21.7053 85.7567 21.7053C85.0976 21.7053 84.4974 22.1101 84.183 22.7091C83.9587 23.1439 83.8534 23.7429 83.8534 24.5074V28H81.875V22.679ZM90.4067 25.7518C90.4067 24.1327 91.8301 23.2342 94.3773 23.2342C94.6918 23.2342 95.1115 23.2492 95.4711 23.2793V23.2342C95.4561 22.08 94.9023 21.5699 93.6581 21.5699C92.8487 21.5699 91.9791 21.8544 91.305 22.2591L91.2298 20.7002C92.0092 20.2954 93.088 20.1012 94.0027 20.1012C96.4008 20.1012 97.3442 21.3306 97.3442 23.2492C97.3442 23.8332 97.3142 24.9573 97.3142 25.5426C97.3142 26.4574 97.3743 27.4913 97.4195 28H95.6666C95.6516 27.8797 95.6365 27.6103 95.6365 27.386C95.6365 27.2068 95.6516 26.9511 95.6666 26.7118H95.6365C95.1115 27.5815 94.2734 28.1504 92.984 28.1504C91.4855 28.1504 90.4067 27.2506 90.4067 25.7518ZM95.1867 25.827C95.3809 25.4824 95.5012 25.0174 95.5012 24.4485C95.2168 24.4185 95.0664 24.4185 94.8422 24.4185C93.2534 24.4185 92.3852 24.748 92.3852 25.6479C92.3852 26.3221 92.82 26.6968 93.5843 26.6968C94.2583 26.6968 94.8435 26.4274 95.1881 25.827H95.1867ZM99.1039 16.6687H101.112V28H99.1039V16.6687ZM104.969 26.7556H104.939C104.939 27.1904 104.909 27.6991 104.879 28H103.021C103.081 27.3559 103.096 26.5012 103.096 25.6916V16.6687H105.075V19.3368C105.075 20.0862 105.06 20.8957 105.03 21.4797H105.06C105.644 20.5949 106.513 20.1012 107.652 20.1012C109.63 20.1012 110.858 21.7504 110.858 24.0725C110.858 26.3945 109.584 28.1791 107.502 28.1791C106.333 28.1791 105.478 27.639 104.969 26.7556ZM108.821 24.1327C108.821 22.6639 108.192 21.6602 107.008 21.6602C105.824 21.6602 105.09 22.7241 105.09 24.1477C105.09 25.5713 105.839 26.6202 106.993 26.6202C108.147 26.6202 108.821 25.5863 108.821 24.1327ZM111.675 25.7518C111.675 24.1327 113.098 23.2342 115.645 23.2342C115.96 23.2342 116.379 23.2492 116.739 23.2793V23.2342C116.724 22.08 116.17 21.5699 114.926 21.5699C114.116 21.5699 113.247 21.8544 112.573 22.2591L112.498 20.7002C113.277 20.2954 114.356 20.1012 115.27 20.1012C117.669 20.1012 118.612 21.3306 118.612 23.2492C118.612 23.8332 118.582 24.9573 118.582 25.5426C118.582 26.4574 118.642 27.4913 118.687 28H116.934C116.919 27.8797 116.904 27.6103 116.904 27.386C116.904 27.2068 116.919 26.9511 116.934 26.7118H116.904C116.379 27.5815 115.541 28.1504 114.252 28.1504C112.753 28.1504 111.675 27.2506 111.675 25.7518ZM116.455 25.827C116.649 25.4824 116.769 25.0174 116.769 24.4485C116.485 24.4185 116.334 24.4185 116.11 24.4185C114.521 24.4185 113.653 24.748 113.653 25.6479C113.653 26.3221 114.088 26.6968 114.852 26.6968C115.526 26.6968 116.111 26.4274 116.456 25.827H116.455ZM120.312 22.679C120.312 21.9296 120.297 21.105 120.236 20.2803H122.14C122.17 20.6099 122.2 21.1651 122.2 21.5699H122.23C122.799 20.64 123.683 20.1012 124.792 20.1012C126.844 20.1012 127.565 21.4345 127.565 23.5036V28H125.586V24.2831C125.586 22.7993 125.511 21.7053 124.193 21.7053C123.534 21.7053 122.934 22.1101 122.62 22.7091C122.395 23.1439 122.29 23.7429 122.29 24.5074V28H120.312V22.679ZM129.338 16.6687H131.377V23.5487H131.407C131.721 23.0988 132.337 22.3344 132.755 21.8256L134.074 20.2817H136.382L133.265 23.7142L136.727 28.0014H134.225L132.726 25.9774C132.322 25.4222 131.753 24.599 131.407 24.0738H131.377V28.0014H129.338V16.6701V16.6687Z\" fill=\"#FFFFFF\"/><path d=\"M0 0V32H31.994V0H0ZM30.7635 30.7692H1.23054V1.23077H30.7635V30.7692Z\" fill=\"#FFFFFF\"/><path d=\"M16.4262 4H28.3023L20.919 16L28.3023 28H16.4262L9.04297 16L16.4262 4Z\" fill=\"#FFFFFF\"/></svg>"
+  image(bytes(svg-white), format: "svg", height: height)
+}
+
+#let render-pilatus-relief(width: 510pt, height: 68pt, stroke-color: pilatus-berry-700, stroke-width: 0.9pt) = {
+  // Exakte Pilatus-Silhouette gemäss Vorlage (scharfer Polygon-Grat, markante Gipfel & rechte Nebenspitze)
+  let profile = (
+    (0.00, 0.57),
+    (0.08, 0.66),
+    (0.14, 0.66),
+    (0.18, 0.69),
+    (0.21, 0.78),
+    (0.25, 0.83),
+    (0.26, 0.88),
+    (0.30, 0.85),
+    (0.34, 0.80),
+    (0.39, 0.87),
+    (0.42, 0.84),
+    (0.46, 0.95),
+    (0.48, 0.91),
+    (0.51, 0.89),
+    (0.53, 0.92),
+    (0.58, 0.88),
+    (0.62, 0.84),
+    (0.64, 0.77),
+    (0.68, 0.78),
+    (0.70, 0.75),
+    (0.71, 0.77),
+    (0.75, 0.71),
+    (0.78, 0.71),
+    (0.82, 0.64),
+    (0.88, 0.60),
+    (0.92, 0.58),
+    (0.96, 0.64),
+    (1.00, 0.58),
+  )
+  let n-lines = 380
+  let n-prof = profile.len()
+  let tone-soft = rgb("#F2ECF0")
+  let tone-mid = stroke-color
+  let tone-deep = rgb("#E2D4DC")
+  box(width: width, height: height, {
+    for i in range(n-lines) {
+      let t = i / (n-lines - 1)
+      // Lineare Interpolation zwischen den exakten Stützpunkten (x, y)
+      let h-norm = profile.at(0).at(1)
+      for j in range(n-prof - 1) {
+        let p0 = profile.at(j)
+        let p1 = profile.at(j + 1)
+        if t >= p0.at(0) and t <= p1.at(0) {
+          let span = calc.max(0.0001, p1.at(0) - p0.at(0))
+          let frac = (t - p0.at(0)) / span
+          h-norm = p0.at(1) * (1.0 - frac) + p1.at(1) * frac
+          break
+        }
+      }
+      let line-h = height * h-norm
+      let x = width * t
+      // Deterministische Dichte-/Tonvariation für den charakteristischen Strich-Gravur-Effekt
+      let slot = calc.rem(i * 17 + calc.rem(i, 7) * 5, 11)
+      let w = if slot <= 2 { stroke-width * 0.55 } else if slot <= 7 { stroke-width * 0.85 } else { stroke-width * 1.15 }
+      let col = if slot <= 3 { tone-soft } else if slot <= 8 { tone-mid } else { tone-deep }
+      place(bottom + left, dx: x, line(start: (0pt, 0pt), end: (0pt, -line-h), stroke: w + col))
+    }
+  })
+}
+
+#let render-pilatus-page-background(height-ratio: 0.25, stroke-color: rgb("#EAE0E6"), stroke-width: 0.72pt) = context {
+  if counter(page).get().first() == 1 {
+    let relief-h = page-h * height-ratio
+    place(bottom + left, dx: 0pt, dy: 0pt)[
+      #render-pilatus-relief(width: page-w, height: relief-h, stroke-color: stroke-color, stroke-width: stroke-width)
+    ]
+  }
+}
+
+#let render-pilatus-header(meta) = {
+  pad(left: -page-side-margin, right: -page-side-margin, top: -page-top-margin)[
+    #block(
+      width: page-w,
+      fill: pilatus-berry-900,
+      stroke: (bottom: 2.2pt + pilatus-gold),
+      inset: (x: page-side-margin, top: 1.25cm, bottom: 20pt),
+    )[
+      #grid(
+        columns: (auto, 1fr),
+        align(left + horizon)[
+          #render-lukb-logo-white(height: 24pt)
+        ],
+        align(right + horizon)[
+          #let cat-text = meta.at("category", default: "")
+          #let pub-date = format-pub-date(meta.publication_date)
+          #cms-link-meta("meta-category")[
+            #text(font: font-heading, weight: "medium", size: 8.5pt, fill: white, tracking: 1.2pt)[
+              PILATUS CLUB#if cat-text != "" [ · #upper(cat-text)]
+            ]
+          ]
+          #if pub-date != "" [
+            #linebreak()
+            #cms-link-meta("meta-pub-date")[
+              #text(font: font-body, weight: "light", size: 8.5pt, fill: rgb("#E2D6DC"))[#pub-date]
+            ]
+          ]
+        ]
+      )
+      #v(16pt)
+      #align(center)[
+        #if meta.subtitle != "" [
+          #cms-link-meta("meta-subtitle")[
+            #text(font: font-body, weight: "light", size: 9.5pt, fill: rgb("#E8DCE2"), tracking: 0.4pt)[#meta.subtitle]
+          ]
+          #v(4pt)
+        ]
+        #set par(justify: false, leading: 0.36em)
+        #set text(hyphenate: false)
+        #cms-link-meta("meta-title")[
+          #text(font: font-serif, weight: "regular", size: 20.5pt, fill: white)[#meta.title]
+        ]
+      ]
+    ]
+  ]
+
+  v(0.95em)
+
+  if meta.lead != "" [
+    #cms-link-meta("meta-lead")[
+      #block(
+        width: 100%,
+        stroke: (left: 3pt + pilatus-gold),
+        inset: (left: 12pt, y: 4pt)
+      )[
+        #align(left)[
+          #set par(justify: false, leading: 0.65em)
+          #set text(hyphenate: true)
+          #text(font: font-heading, weight: "medium", size: 10.6pt, fill: pilatus-berry-900)[#meta.lead]
+        ]
+      ]
+    ]
+    #v(0.8em)
+  ]
+
+  if meta.authors.len() > 0 [
+    #cms-link-meta("meta-authors-container")[
+      #block(
+        width: 100%,
+        fill: pilatus-surface,
+        inset: (x: 10pt, y: 6pt),
+        radius: 2pt,
+      )[
+        #text(font: font-body, weight: "light", size: 8.5pt, fill: pilatus-anthrazit)[
+          Verfasst von:
+          #for (idx, a) in meta.authors.enumerate() [
+            #if idx > 0 [ · ]
+            #text(font: font-heading, weight: "medium", fill: pilatus-berry-900)[#a.name]
+            #if a.role != "" [ (#a.role) ]
+          ]
+        ]
+      ]
+    ]
+    #v(4pt)
+  ]
+
+  render-tags-row(meta, top-space: 0pt, bottom-space: 6pt)
+  line(length: 100%, stroke: 0.7pt + pilatus-gold)
+  v(4pt)
+}
+
+// ============================================================================
 // Gemeinsame Inhaltsblock-Komponenten
 // ============================================================================
 
@@ -426,11 +609,17 @@
   h1-below: 6.5pt,
   below-space: 0.68em,
   link-blk: none,
+  heading-font: none,
+  h1-fill: none,
+  h2-fill: none,
+  h3-fill: none,
 ) = {
   let eff-outline-level = if outline-level != none { outline-level } else { level }
   let sz = if level == 1 { h1-size } else if level == 2 { h2-size } else { h3-size }
   // NOTIZ (vorherige Farben): H1 = lukb-navy, H2 = lukb-blue, H3 = lukb-text
-  let col = lukb-text
+  let col = if level == 1 and h1-fill != none { h1-fill } else if level == 2 and h2-fill != none { h2-fill } else if level >= 3 and h3-fill != none { h3-fill } else { lukb-text }
+  let fnt = if level in (1, 2) and heading-font != none { heading-font } else { font-bold }
+  let wgt = if level in (1, 2) and heading-font != none { "regular" } else { "bold" }
   let lead = if level == 1 { 0.42em } else if level == 2 { 0.38em } else { 0.34em }
   let blw = if level == 1 { h1-below } else { below-space }
   let clean-title = str(content-text).trim()
@@ -448,7 +637,7 @@
       #set par(leading: lead, justify: false)
       // NOTIZ (vorherige Schrift): font: font-heading, weight: "medium"
       // TEST: Linie bei H1 testweise entfernt (vorher stack + line(length: 100%, stroke: 0.75pt + lukb-navy))
-      #heading(level: eff-outline-level, outlined: do-outline)[#if link-blk != none { cms-link-block(link-blk, text(font: font-bold, weight: "bold", size: sz, fill: col)[#content-text]) } else { text(font: font-bold, weight: "bold", size: sz, fill: col)[#content-text] }]
+      #heading(level: eff-outline-level, outlined: do-outline)[#if link-blk != none { cms-link-block(link-blk, text(font: fnt, weight: wgt, size: sz, fill: col)[#content-text]) } else { text(font: fnt, weight: wgt, size: sz, fill: col)[#content-text] }]
     ]
   } else {
     block(
@@ -462,7 +651,7 @@
       #set text(hyphenate: false)
       #set par(leading: lead, justify: false)
       // NOTIZ (vorherige Schrift): font: font-heading, weight: "medium"
-      #heading(level: eff-outline-level, outlined: do-outline)[#if link-blk != none { cms-link-block(link-blk, text(font: font-bold, weight: "bold", size: sz, fill: col)[#content-text]) } else { text(font: font-bold, weight: "bold", size: sz, fill: col)[#content-text] }]
+      #heading(level: eff-outline-level, outlined: do-outline)[#if link-blk != none { cms-link-block(link-blk, text(font: fnt, weight: wgt, size: sz, fill: col)[#content-text]) } else { text(font: fnt, weight: wgt, size: sz, fill: col)[#content-text] }]
     ]
   }
 }
@@ -471,15 +660,18 @@
   title,
   markup-str,
   accent-color: lukb-cyan,
+  bg-color: lukb-blue-50,
+  border-color: lukb-border,
+  title-color: lukb-navy,
+  body-color: none,
   title-size: 10pt,
   body-size: 9pt,
 ) = {
   block(
     width: 100%,
     breakable: false,
-    // NOTIZ (vorherige Farbe): fill: lukb-surface (#F4F7FA)
-    fill: lukb-blue-50,
-    stroke: (left: 3pt + accent-color, top: 0.5pt + lukb-border, right: 0.5pt + lukb-border, bottom: 0.5pt + lukb-border),
+    fill: bg-color,
+    stroke: (left: 3pt + accent-color, top: 0.5pt + border-color, right: 0.5pt + border-color, bottom: 0.5pt + border-color),
     inset: (x: 11pt, y: 10pt),
     radius: (right: 3pt),
     above: 2.0em,
@@ -487,10 +679,10 @@
   )[
     #if title != "" [
       #block(above: 0pt, below: 1.0em)[
-        #text(font: font-heading, weight: "medium", size: title-size, fill: lukb-navy)[#title]
+        #text(font: font-heading, weight: "medium", size: title-size, fill: title-color)[#title]
       ]
     ]
-    #set text(size: body-size)
+    #set text(size: body-size, fill: if body-color != none { body-color } else { text.fill })
     #if markup-str != none and markup-str.trim() != "" [
       #eval-richtext(markup-str)
     ]
@@ -1494,18 +1686,24 @@
   }
 }
 
-#let render-textbox-container(breakable: true, above: 1.05em, below: 1.05em, body) = block(
+#let render-textbox-container(breakable: true, above: 1.05em, below: 1.05em, fill-color: lukb-blue-100, text-fill: none, body) = block(
   width: 100%,
   breakable: breakable,
-  // NOTIZ (vorherige Farbe der farblichen Box): rgb("#EBF3FA")
-  fill: lukb-blue-100,
-  // NOTIZ (vorheriger Rand): stroke: 0.6pt + lukb-navy
+  fill: fill-color,
   stroke: none,
   inset: (x: 10pt, y: 9pt),
   radius: 2pt,
   above: above,
   below: below,
-  body,
+  {
+    if text-fill != none {
+      set text(fill: text-fill)
+      show strong: set text(fill: text-fill)
+      body
+    } else {
+      body
+    }
+  },
 )
 
 #let render-grid-group(
@@ -1650,8 +1848,18 @@
   allow-float: true,
   table-style: "navy",
   callout-accent: lukb-cyan,
+  callout-bg: lukb-blue-50,
+  callout-border: lukb-border,
+  callout-title-fill: lukb-navy,
+  callout-body-fill: none,
+  textbox-bg: lukb-blue-100,
+  textbox-text-fill: none,
+  textbox-heading-fill: none,
   quote-accent: lukb-cyan,
   heading-below: 0.68em,
+  heading-font: none,
+  h1-fill: none,
+  h2-fill: none,
 ) = {
   let can-float = allow-float and (not in-box) and (not inline-full)
   if blk.type == "colbreak" {
@@ -1663,14 +1871,26 @@
   } else {
     let rendered = if blk.type == "heading" {
       let out-lvl = blk.at("outline_level", default: none)
-      render-heading(blk.level, blk.text, outline-level: out-lvl, below-space: heading-below, link-blk: blk)
+      let box-hdg = if in-box and textbox-heading-fill != none { textbox-heading-fill } else if in-box and textbox-text-fill != none { textbox-text-fill } else { none }
+      let eff-h1 = if box-hdg != none { box-hdg } else { h1-fill }
+      let eff-h2 = if box-hdg != none { box-hdg } else { h2-fill }
+      let eff-h3 = if box-hdg != none { box-hdg } else { none }
+      render-heading(blk.level, blk.text, outline-level: out-lvl, below-space: heading-below, link-blk: blk, heading-font: heading-font, h1-fill: eff-h1, h2-fill: eff-h2, h3-fill: eff-h3)
     } else if blk.type == "richtext" {
       if blk.typst_markup != none and blk.typst_markup.trim() != "" {
         eval-richtext(blk.typst_markup, link-blk: blk)
         parbreak()
       }
     } else if blk.type == "callout" {
-      render-callout(blk.title, blk.typst_markup, accent-color: callout-accent)
+      render-callout(
+        blk.title,
+        blk.typst_markup,
+        accent-color: callout-accent,
+        bg-color: callout-bg,
+        border-color: callout-border,
+        title-color: callout-title-fill,
+        body-color: callout-body-fill,
+      )
     } else if blk.type in ("figure", "map", "db_chart", "custom_chart") {
       let bcopy = blk
       if in-box {
@@ -1716,8 +1936,14 @@
         allow-float: allow-float,
         table-style: table-style,
         callout-accent: callout-accent,
+        textbox-bg: textbox-bg,
+        textbox-text-fill: textbox-text-fill,
+        textbox-heading-fill: textbox-heading-fill,
         quote-accent: quote-accent,
         heading-below: heading-below,
+        heading-font: heading-font,
+        h1-fill: h1-fill,
+        h2-fill: h2-fill,
       )
       let inner-content = if is-two-col-full-box {
         let segments = ()
@@ -1758,11 +1984,11 @@
         ]
       }
       if is-floating {
-        let box-el = render-textbox-container(breakable: false, above: 0pt, below: 0pt, inner-content)
+        let box-el = render-textbox-container(breakable: false, above: 0pt, below: 0pt, fill-color: textbox-bg, text-fill: textbox-text-fill, inner-content)
         place-full-float(full-child, box-el)
       } else {
         layout(bounds => {
-          let box-breakable = render-textbox-container(breakable: true, inner-content)
+          let box-breakable = render-textbox-container(breakable: true, fill-color: textbox-bg, text-fill: textbox-text-fill, inner-content)
           // Typografische Regel:
           // Kurze Boxen (1 Kind-Element und <= 90pt / ca. 3.2cm) ohne manuellen Umbruch werden zusammengehalten.
           let is-short-single-box = if blk.children.len() <= 1 {
@@ -1771,7 +1997,7 @@
             false
           }
           if (not has-colbreak) and is-short-single-box {
-            render-textbox-container(breakable: false, inner-content)
+            render-textbox-container(breakable: false, fill-color: textbox-bg, text-fill: textbox-text-fill, inner-content)
           } else {
             box-breakable
           }
@@ -1839,20 +2065,42 @@
   items,
   gutter: 16pt,
   callout-accent: lukb-cyan,
+  callout-bg: lukb-blue-50,
+  callout-border: lukb-border,
+  callout-title-fill: lukb-navy,
+  callout-body-fill: none,
+  textbox-bg: lukb-blue-100,
+  textbox-text-fill: none,
+  textbox-heading-fill: none,
   quote-accent: lukb-cyan,
   heading-below: 0.68em,
+  heading-font: none,
+  h1-fill: none,
+  h2-fill: none,
+  first-page-bottom-reserve: 0pt,
 ) = context {
   let start-pos = here().position()
   let col-w = (page-content-w - gutter) / 2
-  let avail-h = page-h - start-pos.y - page-bottom-margin
+  let extra-bottom = if here().page() == 1 { first-page-bottom-reserve } else { 0pt }
+  let avail-h = calc.max(0pt, page-h - start-pos.y - page-bottom-margin - extra-bottom)
   let page-body-h = page-h - page-top-margin - page-bottom-margin
 
     let render-item(it) = render-single-block(
       it,
       in-box: false,
       callout-accent: callout-accent,
+      callout-bg: callout-bg,
+      callout-border: callout-border,
+      callout-title-fill: callout-title-fill,
+      callout-body-fill: callout-body-fill,
+      textbox-bg: textbox-bg,
+      textbox-text-fill: textbox-text-fill,
+      textbox-heading-fill: textbox-heading-fill,
       quote-accent: quote-accent,
       heading-below: heading-below,
+      heading-font: heading-font,
+      h1-fill: h1-fill,
+      h2-fill: h2-fill,
     )
 
     let has-full-float = items.any(it => is-full-layout-block(it))
@@ -1979,13 +2227,25 @@
   max-float-h: max-float-h,
   gutter: 16pt,
   callout-accent: lukb-cyan,
+  callout-bg: lukb-blue-50,
+  callout-border: lukb-border,
+  callout-title-fill: lukb-navy,
+  callout-body-fill: none,
+  textbox-bg: lukb-blue-100,
+  textbox-text-fill: none,
+  textbox-heading-fill: none,
   quote-accent: lukb-cyan,
   heading-below: 0.68em,
+  heading-font: none,
+  h1-fill: none,
+  h2-fill: none,
+  first-page-bottom-reserve: 0pt,
 ) = context {
   let start-pos = here().position()
   let col-w = (bounds.width - gutter) / 2
   let page-body-h = page-h - page-top-margin - page-bottom-margin
-  let avail-h = calc.max(0pt, page-h - start-pos.y - page-bottom-margin)
+  let extra-bottom = if here().page() == 1 { first-page-bottom-reserve } else { 0pt }
+  let avail-h = calc.max(0pt, page-h - start-pos.y - page-bottom-margin - extra-bottom)
 
   let has-full-table = items.any(it => (it.type == "table" and it.at("layout", default: "column") == "full") or (it.type == "textbox_group" and it.children.any(c => c.type == "table" and c.at("layout", default: "column") == "full")))
   if not has-full-table {
@@ -1993,8 +2253,19 @@
       items,
       gutter: gutter,
       callout-accent: callout-accent,
+      callout-bg: callout-bg,
+      callout-border: callout-border,
+      callout-title-fill: callout-title-fill,
+      callout-body-fill: callout-body-fill,
+      textbox-bg: textbox-bg,
+      textbox-text-fill: textbox-text-fill,
+      textbox-heading-fill: textbox-heading-fill,
       quote-accent: quote-accent,
       heading-below: heading-below,
+      heading-font: heading-font,
+      h1-fill: h1-fill,
+      h2-fill: h2-fill,
+      first-page-bottom-reserve: first-page-bottom-reserve,
     )
   } else {
     let used-h = 0pt
@@ -2066,8 +2337,15 @@
         items,
         gutter: gutter,
         callout-accent: callout-accent,
+        textbox-bg: textbox-bg,
+        textbox-text-fill: textbox-text-fill,
+        textbox-heading-fill: textbox-heading-fill,
         quote-accent: quote-accent,
         heading-below: heading-below,
+        heading-font: heading-font,
+        h1-fill: h1-fill,
+        h2-fill: h2-fill,
+        first-page-bottom-reserve: first-page-bottom-reserve,
       )
     } else {
       if overflow-idx > 0 {
@@ -2077,6 +2355,7 @@
           callout-accent: callout-accent,
           quote-accent: quote-accent,
           heading-below: heading-below,
+          first-page-bottom-reserve: first-page-bottom-reserve,
         )
       }
       render-single-block(
@@ -2084,8 +2363,14 @@
         in-box: false,
         inline-full: true,
         callout-accent: callout-accent,
+        textbox-bg: textbox-bg,
+        textbox-text-fill: textbox-text-fill,
+        textbox-heading-fill: textbox-heading-fill,
         quote-accent: quote-accent,
         heading-below: heading-below,
+        heading-font: heading-font,
+        h1-fill: h1-fill,
+        h2-fill: h2-fill,
       )
       if overflow-idx + 1 < items.len() {
         render-col-run-smart(
@@ -2096,6 +2381,7 @@
           callout-accent: callout-accent,
           quote-accent: quote-accent,
           heading-below: heading-below,
+          first-page-bottom-reserve: first-page-bottom-reserve,
         )
       }
     }
@@ -2106,8 +2392,19 @@
   blocks,
   gutter: 16pt,
   callout-accent: lukb-cyan,
+  callout-bg: lukb-blue-50,
+  callout-border: lukb-border,
+  callout-title-fill: lukb-navy,
+  callout-body-fill: none,
+  textbox-bg: lukb-blue-100,
+  textbox-text-fill: none,
+  textbox-heading-fill: none,
   quote-accent: lukb-cyan,
   heading-below: 0.68em,
+  heading-font: none,
+  h1-fill: none,
+  h2-fill: none,
+  first-page-bottom-reserve: 0pt,
 ) = context {
   let bounds = (width: page-content-w)
   let runs = ()
@@ -2173,8 +2470,18 @@
           in-box: false,
           inline-full: true,
           callout-accent: callout-accent,
+          callout-bg: callout-bg,
+          callout-border: callout-border,
+          callout-title-fill: callout-title-fill,
+          callout-body-fill: callout-body-fill,
+          textbox-bg: textbox-bg,
+          textbox-text-fill: textbox-text-fill,
+          textbox-heading-fill: textbox-heading-fill,
           quote-accent: quote-accent,
           heading-below: heading-below,
+          heading-font: heading-font,
+          h1-fill: h1-fill,
+          h2-fill: h2-fill,
         )
       } else {
         render-col-run-smart(
@@ -2183,8 +2490,19 @@
           max-float-h: max-float-h,
           gutter: gutter,
           callout-accent: callout-accent,
+          callout-bg: callout-bg,
+          callout-border: callout-border,
+          callout-title-fill: callout-title-fill,
+          callout-body-fill: callout-body-fill,
+          textbox-bg: textbox-bg,
+          textbox-text-fill: textbox-text-fill,
+          textbox-heading-fill: textbox-heading-fill,
           quote-accent: quote-accent,
           heading-below: heading-below,
+          heading-font: heading-font,
+          h1-fill: h1-fill,
+          h2-fill: h2-fill,
+          first-page-bottom-reserve: first-page-bottom-reserve,
         )
       }
     }
@@ -2574,8 +2892,14 @@
 #let render-one-column-body(
   blocks,
   callout-accent: lukb-cyan,
+  textbox-bg: lukb-blue-100,
+  textbox-text-fill: none,
+  textbox-heading-fill: none,
   quote-accent: lukb-cyan,
   heading-below: 0.65em,
+  heading-font: none,
+  h1-fill: none,
+  h2-fill: none,
 ) = {
   for blk in blocks {
     if blk.type == "colbreak" {
@@ -2587,8 +2911,14 @@
         inline-full: true,
         allow-float: false,
         callout-accent: callout-accent,
+        textbox-bg: textbox-bg,
+        textbox-text-fill: textbox-text-fill,
+        textbox-heading-fill: textbox-heading-fill,
         quote-accent: quote-accent,
         heading-below: heading-below,
+        heading-font: heading-font,
+        h1-fill: h1-fill,
+        h2-fill: h2-fill,
       )
     }
   }

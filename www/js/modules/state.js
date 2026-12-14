@@ -241,8 +241,25 @@
     { label: "56 mm", val: 56, title: "Gross (56 mm)" },
   ];
 
+  const PILATUS_CLUB_CHART_COLORS = ["#2F0823", "#590E40", "#7D1B54", "#6A5646", "#4D4D4D"];
+
+  function getEffectiveChartPalettes(basePalettes) {
+    const src = Array.isArray(basePalettes) && basePalettes.length > 0 ? basePalettes : CHART_PALETTES;
+    const isPilatus = !!(state.article && state.article.template_id === "pilatus_club");
+    return src.map(function (p) {
+      if (isPilatus && p.id === "lukb_classic") {
+        return {
+          id: p.id,
+          label: "Pilatus Standard",
+          colors: PILATUS_CLUB_CHART_COLORS.slice(),
+        };
+      }
+      return p;
+    });
+  }
+
   function createChartPaletteBar(blk, palettes, onChange) {
-    const paletteList = Array.isArray(palettes) && palettes.length > 0 ? palettes : CHART_PALETTES;
+    const paletteList = getEffectiveChartPalettes(palettes);
     if (blk.palette !== "lukb_classic" && blk.palette !== "lukb_blues") {
       blk.palette = "lukb_classic";
     }

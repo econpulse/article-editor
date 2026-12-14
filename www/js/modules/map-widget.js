@@ -232,14 +232,12 @@
       Promise.all([
         fetch("data/geo/lakes-10m.json?v=2").then(function (r) { return r.ok ? r.json() : null; }).catch(function () { return null; }),
         fetch("data/geo/rivers-10m.json").then(function (r) { return r.ok ? r.json() : null; }).catch(function () { return null; }),
-        fetch("data/geo/peaks-10m.json").then(function (r) { return r.ok ? r.json() : null; }).catch(function () { return null; }),
         fetch("data/geo/places_de.json?v=2").then(function (r) { return r.ok ? r.json() : null; }).catch(function () { return null; }),
       ]).then(function (extras10) {
         if (extras10[0]) result.lakes10m = fixD3Winding(extras10[0]);
         if (extras10[1]) result.rivers10m = extras10[1];
-        if (extras10[2]) result.peaks10m = extras10[2];
-        if (extras10[3]) {
-          const rawPlaces = extras10[3];
+        if (extras10[2]) {
+          const rawPlaces = extras10[2];
           result.places = {
             cities: Array.isArray(rawPlaces.cities)
               ? rawPlaces.cities.map(function (c) {

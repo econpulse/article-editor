@@ -55,12 +55,16 @@ def register_preview_handlers(
         if not bid:
             return
         try:
+            cur_doc = state.current_doc.get()
+            tpl_id = cur_doc.template_id if cur_doc else None
+            blk_eff = dict(blk)
+            if tpl_id:
+                blk_eff["_template_id"] = tpl_id
             if is_db_chart:
-                cur_doc = state.current_doc.get()
                 max_date = cur_doc.metadata.publication_date if cur_doc else None
-                svg_markup = await asyncio.to_thread(generate_db_chart_svg, blk, True, max_date)
+                svg_markup = await asyncio.to_thread(generate_db_chart_svg, blk_eff, True, max_date)
             else:
-                svg_markup = await asyncio.to_thread(generate_custom_chart_svg, blk, True)
+                svg_markup = await asyncio.to_thread(generate_custom_chart_svg, blk_eff, True)
         except Exception as exc:
             logger.warning(f"Chart-Vorschau fehlgeschlagen ({bid}): {exc}")
             svg_markup = _render_empty_state_svg(

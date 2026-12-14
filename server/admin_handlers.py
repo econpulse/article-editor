@@ -190,7 +190,7 @@ def register_admin_handlers(
                 ui.tags.script(
                     "setTimeout(function(){var el=document.getElementById('doc_perm_target_user');if(el)el.setAttribute('list','lukb-doc-perm-users-datalist');},0);"
                 ),
-                style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:8px;",
+                class_="perm-assign-bar",
             )
             if can_assign
             else ui.div(

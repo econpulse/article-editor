@@ -35,6 +35,12 @@
       "name": "LUKB Advisory / Report (1-spaltig A4)",
       "description": "Einspaltiges A4-Layout über die volle Seitenbreite für Advisory-Publikationen, Produktübersichten (z. B. Top Chancen) sowie kombinierte Bild-/Chart-/Tabellen-Text-Blöcke.",
       "columns": 1
+    },
+    {
+      "id": "pilatus_club",
+      "name": "LUKB Pilatus Club (Exklusives 2-Spalten-Layout)",
+      "description": "Exklusives Private-Banking-Layout auf Basis des zweispaltigen Satzes mit Berry-900-Hero-Banner, Pilatus-Relief-Strichillustration, Gold-Akzenten sowie Yoga Serif für Headlines und Yoga Sans für Spitzmarken und Fliesstext.",
+      "columns": 2
     }
   ]
 }

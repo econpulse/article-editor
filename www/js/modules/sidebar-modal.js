@@ -27,6 +27,7 @@
     investment_tufte: "Investment Fokus (Tufte)",
     market_flash: "Market Flash",
     factsheet: "Factsheet",
+    pilatus_club: "Pilatus Club",
   };
 
   const MONTH_NAMES_DE = [

@@ -36,6 +36,16 @@ LUKB_CHART_PALETTE: list[str] = [
     "#F07E2C",
 ]
 
+# Exklusive LUKB-Standardpalette für das Pilatus-Club-Template:
+# Berry 900, Berry 700, Berry 500, Gold, Anthrazit
+PILATUS_CLUB_CHART_PALETTE: list[str] = [
+    "#2F0823",
+    "#590E40",
+    "#7D1B54",
+    "#6A5646",
+    "#4D4D4D",
+]
+
 CHART_PALETTES: dict[str, dict[str, Any]] = {
     "lukb_classic": {
         "label": "LUKB Standard",
@@ -111,9 +121,12 @@ class ThreadSafeSvgCache:
             return key in self._store
 
 
-def resolve_chart_palette(block_data: dict[str, Any]) -> list[str]:
+def resolve_chart_palette(block_data: dict[str, Any], template_id: str | None = None) -> list[str]:
     """Löst die effektive 5-Farben-Palette eines Chart-Blocks auf."""
     palette_id = str(block_data.get("palette") or "lukb_classic").strip()
+    eff_tpl = str(template_id or block_data.get("_template_id") or "").strip()
+    if palette_id == "lukb_classic" and eff_tpl == "pilatus_club":
+        return list(PILATUS_CLUB_CHART_PALETTE)
     preset = CHART_PALETTES.get(palette_id, CHART_PALETTES["lukb_classic"])
     return list(preset["colors"])
 

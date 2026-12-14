@@ -104,6 +104,7 @@ def collect_article_assets_map(
                     target_blk,
                     embed_fonts=True,
                     max_date=doc.metadata.publication_date,
+                    template_id=doc.template_id,
                 )
                 b64 = base64.b64encode(svg_markup.encode("utf-8")).decode("ascii")
                 assets_map[cid] = f"data:image/svg+xml;base64,{b64}"

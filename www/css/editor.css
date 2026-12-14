@@ -396,6 +396,35 @@ h1, h2, h3, h4, h5, h6, strong, b, label, .font-medium {
   font-size: 12px;
 }
 
+.perm-assign-bar {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  flex-wrap: wrap;
+  margin-top: 8px;
+}
+
+.perm-assign-bar .shiny-input-container {
+  margin-bottom: 0 !important;
+  width: 100%;
+}
+
+.perm-assign-bar .form-control,
+.perm-assign-bar .form-select {
+  height: 34px;
+  padding-top: 4px;
+  padding-bottom: 4px;
+  font-size: 13px;
+}
+
+.perm-assign-bar .btn-lukb {
+  height: 34px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0 14px;
+}
+
 .btn-lukb:disabled {
   opacity: 0.48;
   cursor: not-allowed;

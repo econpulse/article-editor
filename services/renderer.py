@@ -510,11 +510,16 @@ def render_block_chart_svg(
     *,
     embed_fonts: bool,
     max_date: str | datetime.date | None = None,
+    template_id: str | None = None,
 ) -> str:
     """Einheitlicher Chart-SVG-Renderer für `db_chart` und `custom_chart` über alle Ausgabekanäle."""
-    if blk.get("type") == "db_chart":
-        return generate_db_chart_svg(blk, embed_fonts=embed_fonts, max_date=max_date)
-    return generate_custom_chart_svg(blk, embed_fonts=embed_fonts)
+    eff_blk = blk
+    if template_id:
+        eff_blk = dict(blk)
+        eff_blk["_template_id"] = template_id
+    if eff_blk.get("type") == "db_chart":
+        return generate_db_chart_svg(eff_blk, embed_fonts=embed_fonts, max_date=max_date)
+    return generate_custom_chart_svg(eff_blk, embed_fonts=embed_fonts)
 
 
 def _atomic_write_bytes(path: Path, data: bytes) -> None:
@@ -675,9 +680,18 @@ def _resolve_figure_data_uri(
     return uri_cache[asset_id]
 
 
-def _render_chart_data_uri(blk: dict[str, Any], max_date: str | datetime.date | None) -> str:
+def _render_chart_data_uri(
+    blk: dict[str, Any],
+    max_date: str | datetime.date | None,
+    template_id: str | None = None,
+) -> str:
     """Rendert einen DB-/Custom-Chart als Base64-SVG-Data-URI."""
-    svg_markup = render_block_chart_svg(blk, embed_fonts=True, max_date=max_date)
+    svg_markup = render_block_chart_svg(
+        blk,
+        embed_fonts=True,
+        max_date=max_date,
+        template_id=template_id,
+    )
     b64 = base64.b64encode(svg_markup.encode("utf-8")).decode("ascii")
     return f"data:image/svg+xml;base64,{b64}"
 
@@ -730,6 +744,7 @@ def _prepare_typst_payload(
                 blk,
                 embed_fonts=False,
                 max_date=doc.metadata.publication_date,
+                template_id=doc.template_id,
             )
             bcopy["resolved_image"] = _materialize_chart_svg(work_dir, svg_markup)
 
@@ -756,6 +771,7 @@ def _prepare_typst_payload(
                     media_copy,
                     embed_fonts=False,
                     max_date=doc.metadata.publication_date,
+                    template_id=doc.template_id,
                 )
                 media_copy["resolved_image"] = _materialize_chart_svg(work_dir, svg_markup)
             elif mtype == "table":
@@ -1219,7 +1235,7 @@ def render_web_html(
         elif blk.get("type") in ("figure", "map"):
             blk["data_uri"] = _resolve_figure_data_uri(blk.get("asset_id", ""), asset_records, asset_uri_cache)
         elif blk.get("type") in ("db_chart", "custom_chart"):
-            blk["data_uri"] = _render_chart_data_uri(blk, doc.metadata.publication_date)
+            blk["data_uri"] = _render_chart_data_uri(blk, doc.metadata.publication_date, template_id=doc.template_id)
         elif blk.get("type") == "media_text":
             blk["html"] = bind_number_units_html(_normalize_inline_links_html(blk.get("html", "")))
             if blk.get("aside_html"):
@@ -1236,7 +1252,7 @@ def render_web_html(
             if mtype == "figure":
                 media["data_uri"] = _resolve_figure_data_uri(media.get("asset_id", ""), asset_records, asset_uri_cache)
             elif mtype in ("db_chart", "custom_chart"):
-                media["data_uri"] = _render_chart_data_uri(media, doc.metadata.publication_date)
+                media["data_uri"] = _render_chart_data_uri(media, doc.metadata.publication_date, template_id=doc.template_id)
             blk["media"] = media
         elif blk.get("type") == "kpi_cards":
             web_cards: list[dict[str, Any]] = []
