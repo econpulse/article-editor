@@ -614,6 +614,19 @@ def render_docx_bytes(doc_model: ArticleDocument) -> bytes:
                 total_table_inches = 6.5
 
                 is_lukb_design = blk.get("table_design", "lukb_design") != "standard"
+                if in_box and not is_lukb_design:
+                    t._tbl.tblPr.append(
+                        parse_xml(
+                            f'<w:tblBorders {nsdecls("w")}>'
+                            f'<w:top w:val="single" w:sz="6" w:space="0" w:color="002855"/>'
+                            f'<w:left w:val="single" w:sz="4" w:space="0" w:color="94A3B8"/>'
+                            f'<w:bottom w:val="single" w:sz="6" w:space="0" w:color="002855"/>'
+                            f'<w:right w:val="single" w:sz="4" w:space="0" w:color="94A3B8"/>'
+                            f'<w:insideH w:val="single" w:sz="4" w:space="0" w:color="94A3B8"/>'
+                            f'<w:insideV w:val="none"/>'
+                            f"</w:tblBorders>"
+                        )
+                    )
                 if show_header:
                     hdr_cells = t.rows[0].cells
                     for c_idx, col in enumerate(cols):

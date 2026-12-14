@@ -788,7 +788,16 @@
           } else {
             if main-rows-count > 0 and y == main-rows-count - 1 { 0.8pt + lukb-navy } else if is-tufte-style { none } else { 0.4pt + box-line-col }
           },
-          ..(if is-tufte-style { (left: none, right: none) } else { (:) })
+          ..(if in-box {
+            (
+              left: if x == 0 { if show-header and y == 0 { 0.8pt + lukb-navy } else { 0.4pt + box-line-col } } else { none },
+              right: if x == cols.len() - 1 { if show-header and y == 0 { 0.8pt + lukb-navy } else { 0.4pt + box-line-col } } else { none },
+            )
+          } else if is-tufte-style {
+            (left: none, right: none)
+          } else {
+            (:)
+          })
         )
       },
       fill: (x, y) => if is-lukb-design {
