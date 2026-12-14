@@ -871,13 +871,18 @@
   }
   let is-tufte-style = (style-variant == "tufte")
   let table-design = blk.at("table_design", default: "lukb_design")
-  let is-lukb-design = (table-design == "lukb_design")
+  let is-white-design = (table-design == "white")
+  let is-lukb-design = (table-design == "lukb_design") or is-white-design
   let in-box = blk.at("_in_box", default: false)
-  let box-line-col = if in-box { rgb("#94A3B8") } else { lukb-border }
+  let in-colored-box = blk.at("_in_textbox", default: false) or (in-box and not is-factsheet)
+  let white-in-box = is-white-design and in-colored-box
+  let box-line-col = if in-box and not is-white-design { rgb("#94A3B8") } else { lukb-border }
 
   let tbl-box = block(
     width: 100%,
     breakable: can-break,
+    fill: if white-in-box { white } else { none },
+    inset: if white-in-box { (x: if is-margin { 6pt } else { 8pt }, top: 0pt, bottom: if is-margin { 5pt } else { 6pt }) } else { (:) },
     above: if is-floating { 0pt } else if is-factsheet { 0.35em } else if is-margin { 0.4em } else { 2.0em },
     below: if is-floating { 0pt } else if is-factsheet { 0.45em } else if is-margin { 0.6em } else { 2.0em }
   )[
@@ -993,7 +998,7 @@
         )
       },
       fill: (x, y) => if is-lukb-design {
-        if in-box {
+        if in-box and not is-white-design {
           // Variante A: transparent auf Box-Farbe, Summenzeile dezent aufgehellt
           if show-header {
             if highlight-last and y == rows.len() { lukb-blue-50 } else { none }
@@ -1843,6 +1848,7 @@
 #let render-single-block(
   blk,
   in-box: false,
+  in-textbox: false,
   inline-full: false,
   is-margin: false,
   allow-float: true,
@@ -1907,6 +1913,9 @@
       } else if inline-full {
         bcopy.insert("_inline_full", true)
       }
+      if in-textbox {
+        bcopy.insert("_in_textbox", true)
+      }
       render-table-box(bcopy, is-margin: is-margin, allow-float: allow-float, style-variant: table-style)
     } else if blk.type == "media_text" {
       let bcopy = blk
@@ -1932,6 +1941,7 @@
       let render-box-child(c) = render-single-block(
         c,
         in-box: true,
+        in-textbox: true,
         is-margin: is-margin,
         allow-float: allow-float,
         table-style: table-style,

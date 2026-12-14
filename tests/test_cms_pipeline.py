@@ -2610,6 +2610,8 @@ def test_lukb_table_design_and_template_colors():
     assert TableBlock().table_design == "lukb_design"
     assert TableBlock(table_design="standard").table_design == "standard"
     assert TableBlock(table_design="lukb_design").table_design == "lukb_design"
+    assert TableBlock(table_design="white").table_design == "white"
+    assert TableBlock(table_design="Weiss").table_design == "white"
     assert TableBlock(table_design=None).table_design == "lukb_design"
     assert TableBlock(table_design="unknown").table_design == "lukb_design"
 
@@ -2682,6 +2684,51 @@ def test_lukb_table_design_and_template_colors():
     docx_doc = DocxDoc(BytesIO(docx_bytes))
     assert len(docx_doc.tables) == 1
     assert len(docx_doc.tables[0].rows) == 3
+
+    # Option "Weiss" für Tabellen in farblichen Bereichen (Überschrift bis inkl. Quelle weiss)
+    tbl_white = TableBlock(
+        id="tbl-white-1",
+        title="Kennzahlen Weiss in Box",
+        subtitle="Untertitel",
+        source="Quelle: LUKB",
+        table_design="white",
+        highlight_last_row=True,
+        columns=[
+            {"field": "c1", "title": "Position", "align": "left", "width": 50.0},
+            {"field": "c2", "title": "Wert", "align": "right", "width": 50.0},
+        ],
+        rows=[
+            {"c1": "Ertrag", "c2": "615.3"},
+            {"c1": "Total", "c2": "903.8"},
+        ],
+    ).model_dump()
+    doc_white = ArticleDocument(
+        id="art-white-table-box",
+        template_id="investment_focus",
+        metadata=ArticleMetadata(title="Weiss Box Test", lead="Lead"),
+        blocks=[
+            {"id": "wb_start", "type": "box_start"},
+            tbl_white,
+            {"id": "wb_end", "type": "box_end"},
+        ],
+    )
+    html_white = render_web_html(doc_white)
+    assert "blk-table-wrap table-design-white" in html_white
+    assert ".blk-richtext-textbox .blk-table-wrap.table-design-white" in html_white
+
+    svgs_white = render_preview_svg_pages(doc_white)
+    assert len(svgs_white) >= 1
+    assert "#ffffff" in svgs_white[0].lower()
+
+    docx_white_bytes = render_docx_bytes(doc_white)
+    docx_white = DocxDoc(BytesIO(docx_white_bytes))
+    # Äussere Box-Tabelle enthält eine 1x1 weisse Wrapper-Tabelle mit Titel, Datentabelle und Quelle
+    outer_cell = docx_white.tables[0].rows[0].cells[0]
+    assert len(outer_cell.tables) == 1
+    white_wrapper_cell = outer_cell.tables[0].rows[0].cells[0]
+    assert "Kennzahlen Weiss in Box" in white_wrapper_cell.text
+    assert "Quelle: LUKB" in white_wrapper_cell.text
+    assert len(white_wrapper_cell.tables) == 1
 
 
 def test_figure_not_clipped_after_pagebreak():

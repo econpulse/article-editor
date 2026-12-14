@@ -808,17 +808,19 @@
     [
       { value: "standard", label: "Standard (Navy)" },
       { value: "lukb_design", label: "LUKB Design" },
+      { value: "white", label: "Weiss" },
     ].forEach(function (opt) {
       const o = document.createElement("option");
       o.value = opt.value;
       o.textContent = opt.label;
       designSelect.appendChild(o);
     });
-    const curDesign = blk.table_design === "standard" ? "standard" : "lukb_design";
+    const curDesign = (blk.table_design === "standard" || blk.table_design === "white") ? blk.table_design : "lukb_design";
     blk.table_design = curDesign;
     designSelect.value = curDesign;
     designSelect.addEventListener("change", function () {
-      blk.table_design = designSelect.value === "standard" ? "standard" : "lukb_design";
+      const v = designSelect.value;
+      blk.table_design = (v === "standard" || v === "white") ? v : "lukb_design";
       markDirty();
     });
     designWrap.appendChild(designSelect);

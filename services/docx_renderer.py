@@ -570,10 +570,31 @@ def render_docx_bytes(doc_model: ArticleDocument) -> bytes:
                 r.italic = True
 
         elif btype == "table":
+            tbl_design = blk.get("table_design", "lukb_design")
+            is_white_design = (tbl_design == "white")
+            is_lukb_design = (tbl_design != "standard")
+            tbl_container = container
+            if in_box and is_white_design:
+                white_wrap = container.add_table(rows=1, cols=1)
+                white_wrap.alignment = WD_TABLE_ALIGNMENT.CENTER
+                white_cell = white_wrap.rows[0].cells[0]
+                _set_docx_cell_background(white_cell, "FFFFFF")
+                _set_docx_cell_margins(white_cell, top=100, bottom=100, left=140, right=140)
+                white_wrap._tbl.tblPr.append(
+                    parse_xml(
+                        f'<w:tblBorders {nsdecls("w")}>'
+                        f'<w:top w:val="single" w:sz="6" w:space="0" w:color="002855"/>'
+                        f'<w:left w:val="none"/><w:bottom w:val="none"/><w:right w:val="none"/>'
+                        f'<w:insideH w:val="none"/><w:insideV w:val="none"/>'
+                        f"</w:tblBorders>"
+                    )
+                )
+                tbl_container = white_cell
+
             tbl_title = blk.get("title", "").strip()
             if tbl_title:
-                pt = container.add_paragraph()
-                pt.paragraph_format.space_before = Pt(12)
+                pt = tbl_container.add_paragraph()
+                pt.paragraph_format.space_before = Pt(4 if (in_box and is_white_design) else 12)
                 pt.paragraph_format.space_after = Pt(2)
                 r = pt.add_run(tbl_title)
                 r.bold = True
@@ -598,7 +619,7 @@ def render_docx_bytes(doc_model: ArticleDocument) -> bytes:
             body_pad_y = 25 if row_step == -2 else (55 if row_step == -1 else 90)
             if cols:
                 total_rows = len(rows) + (1 if show_header else 0)
-                t = container.add_table(rows=total_rows, cols=len(cols))
+                t = tbl_container.add_table(rows=total_rows, cols=len(cols))
                 t.alignment = WD_TABLE_ALIGNMENT.CENTER
                 t.autofit = False
 
@@ -613,7 +634,6 @@ def render_docx_bytes(doc_model: ArticleDocument) -> bytes:
                 total_weight = sum(weights) or 100.0
                 total_table_inches = 6.5
 
-                is_lukb_design = blk.get("table_design", "lukb_design") != "standard"
                 if in_box and not is_lukb_design:
                     t._tbl.tblPr.append(
                         parse_xml(
@@ -637,7 +657,7 @@ def render_docx_bytes(doc_model: ArticleDocument) -> bytes:
                         cell.vertical_alignment = WD_ALIGN_VERTICAL.TOP
                         _set_docx_cell_background(
                             cell,
-                            ("BCE2FE" if in_box else "FFFFFF") if is_lukb_design else "002855",
+                            ("BCE2FE" if (in_box and not is_white_design) else "FFFFFF") if is_lukb_design else "002855",
                         )
                         _set_docx_cell_margins(cell, top=hdr_pad_y, bottom=hdr_pad_y, left=150, right=150)
                         p = cell.paragraphs[0]
@@ -660,7 +680,7 @@ def render_docx_bytes(doc_model: ArticleDocument) -> bytes:
                     is_last_row = (r_idx == len(rows) - 1)
                     row_cells = t.rows[r_idx + row_offset].cells
                     if is_lukb_design:
-                        if in_box:
+                        if in_box and not is_white_design:
                             bg_hex = "E4F4FE" if is_total else "BCE2FE"
                         else:
                             bg_hex = "BCE2FE" if is_total else "FFFFFF"
@@ -731,7 +751,7 @@ def render_docx_bytes(doc_model: ArticleDocument) -> bytes:
                     t.cell(r0 + row_offset, c0).merge(t.cell(r1 + row_offset, c1))
 
             if src:
-                psrc = container.add_paragraph()
+                psrc = tbl_container.add_paragraph()
                 psrc.paragraph_format.space_before = Pt(3)
                 psrc.paragraph_format.space_after = Pt(8)
                 r = psrc.add_run(src)

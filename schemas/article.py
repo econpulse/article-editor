@@ -697,9 +697,9 @@ class TableBlock(MarginAnchorBlockBase):
     source: str = Field(default="Quelle: Luzerner Kantonalbank, LSEG", description="Tabellen-Quelle / Fussnote")
     highlight_last_row: bool = Field(default=False, description="Letzte Zeile als Total/Summe hervorheben")
     show_header: bool = Field(default=True, description="Tabellen-Kopfzeile anzeigen")
-    table_design: Literal["standard", "lukb_design"] = Field(
+    table_design: Literal["standard", "lukb_design", "white"] = Field(
         default="lukb_design",
-        description="Tabellen-Design (standard = LUKB Navy, lukb_design = LUKB Design gemäss CD)",
+        description="Tabellen-Design (standard = LUKB Navy, lukb_design = LUKB Design gemäss CD, white = Weiss)",
     )
     font_size_step: Literal[0, -1, -2] = Field(
         default=0,
@@ -858,7 +858,11 @@ class TableBlock(MarginAnchorBlockBase):
     @classmethod
     def validate_table_design(cls, v: Any) -> str:
         s = str(v or "lukb_design").strip().lower()
-        return "standard" if s == "standard" else "lukb_design"
+        if s == "standard":
+            return "standard"
+        if s in ("white", "weiss"):
+            return "white"
+        return "lukb_design"
 
     @field_validator("font_size_step", "row_spacing_step", mode="before")
     @classmethod

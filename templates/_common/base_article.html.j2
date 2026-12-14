@@ -1043,7 +1043,12 @@
       border-bottom: 1px solid #6B7787;
     }
 
-    /* Tabellen in farblicher Box: Variante A (LUKB Design: transparent) & Variante B (Standard: zartes Zebra) */
+    /* Tabellen in farblicher Box: Variante A (LUKB Design: transparent), Variante B (Standard: zartes Zebra) & Variante C (Weiss) */
+    .blk-richtext-textbox .blk-table-wrap.table-design-white {
+      background: #FFFFFF;
+      padding: 12px 14px 10px 14px;
+    }
+
     .blk-richtext-textbox table.lukb-data-table.table-design-lukb tbody td {
       border-bottom-color: #94A3B8;
     }
@@ -1051,6 +1056,15 @@
     .blk-richtext-textbox table.lukb-data-table.table-design-lukb tbody tr.row-total td {
       background: var(--lukb-blue-50);
       border-top-color: #94A3B8;
+    }
+
+    .blk-richtext-textbox table.lukb-data-table.table-design-white tbody td {
+      border-bottom-color: #B8C2CE;
+    }
+
+    .blk-richtext-textbox table.lukb-data-table.table-design-white tbody tr.row-total td {
+      background: var(--lukb-blue-100);
+      border-top-color: #B8C2CE;
     }
 
     .blk-richtext-textbox table.lukb-data-table:not(.table-design-lukb) thead th:first-child {
@@ -1216,7 +1230,8 @@
       </figure>
 
     {% elif blk.type == "table" %}
-      <div class="blk-table-wrap {% if blk.layout == 'full' and not in_box %}blk-full-span{% endif %}">
+      {% set tbl_design = blk.table_design if blk.table_design is defined and blk.table_design in ('standard', 'white') else 'lukb_design' %}
+      <div class="blk-table-wrap{% if tbl_design == 'white' %} table-design-white{% endif %} {% if blk.layout == 'full' and not in_box %}blk-full-span{% endif %}">
         {% if blk.title %}
           <div class="blk-box-title">{{ blk.title }}</div>
         {% endif %}
@@ -1234,8 +1249,7 @@
         {% set font_cls = 'table-font-sm-1' if font_step == -1 else ('table-font-sm-2' if font_step == -2 else '') %}
         {% set row_step = blk.row_spacing_step if blk.row_spacing_step is defined and blk.row_spacing_step in (-1, -2) else 0 %}
         {% set row_cls = 'table-row-tight-1' if row_step == -1 else ('table-row-tight-2' if row_step == -2 else '') %}
-        {% set tbl_design = blk.table_design if blk.table_design is defined and blk.table_design == 'standard' else 'lukb_design' %}
-        {% set design_cls = 'table-design-lukb' if tbl_design == 'lukb_design' else '' %}
+        {% set design_cls = 'table-design-lukb table-design-white' if tbl_design == 'white' else ('table-design-lukb' if tbl_design == 'lukb_design' else '') %}
         <table class="lukb-data-table{% if font_cls %} {{ font_cls }}{% endif %}{% if row_cls %} {{ row_cls }}{% endif %}{% if design_cls %} {{ design_cls }}{% endif %}">
           <colgroup>
             {% for col in blk.columns %}
