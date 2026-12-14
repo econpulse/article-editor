@@ -1578,6 +1578,36 @@
   }
 }
 
+// Typografische Regel für Textabsätze in spaltenübergreifenden farblichen Boxen:
+// Wenn ein Textabschnitt (z.B. richtext/heading) in voller Boxbreite mehr als 4 Zeilen
+// einnimmt, wird er automatisch zweispaltig ausbalanciert; kürzere Texte (<= 4 Zeilen)
+// bleiben einspaltig.
+#let render-textbox-text-run(run-content) = layout(avail => context {
+  let four-lines-h = measure([Ag\ Ag\ Ag\ Ag]).height
+  let full-h = measure(block(width: avail.width, run-content)).height
+  if full-h <= four-lines-h + 2pt {
+    run-content
+  } else {
+    let col-gutter = 14pt
+    let col-w = (avail.width - col-gutter) / 2
+    let col-h = measure(block(width: col-w, run-content)).height
+    let lo = col-h * 0.40
+    let hi = col-h + 24pt
+    let best = hi
+    for _ in range(8) {
+      let mid = (lo + hi) / 2
+      let m = measure(columns(2, gutter: col-gutter, run-content), width: avail.width, height: mid)
+      if m.height < mid - 0.1pt {
+        best = mid
+        hi = mid
+      } else {
+        lo = mid
+      }
+    }
+    block(width: avail.width, height: best, columns(2, gutter: col-gutter, run-content))
+  }
+})
+
 #let render-single-block(
   blk,
   in-box: false,
@@ -1643,20 +1673,55 @@
       let has-colbreak = blk.children.any(c => c.type == "colbreak")
       let full-child = find-textbox-full-child(blk)
       let is-floating = allow-float and (not in-box) and (not is-margin) and (not inline-full) and (full-child != none)
-      let inner-content = [
-        #for child in blk.children [
-          #render-single-block(
-            child,
-            in-box: true,
-            is-margin: is-margin,
-            allow-float: allow-float,
-            table-style: table-style,
-            callout-accent: callout-accent,
-            quote-accent: quote-accent,
-            heading-below: heading-below,
-          )
+      let is-two-col-full-box = (not in-box) and (not is-margin) and (is-floating or inline-full) and (full-child != none)
+      let render-box-child(c) = render-single-block(
+        c,
+        in-box: true,
+        is-margin: is-margin,
+        allow-float: allow-float,
+        table-style: table-style,
+        callout-accent: callout-accent,
+        quote-accent: quote-accent,
+        heading-below: heading-below,
+      )
+      let inner-content = if is-two-col-full-box {
+        let segments = ()
+        let curr-text = ()
+        for child in blk.children {
+          if child.type in ("richtext", "heading") {
+            curr-text.push(child)
+          } else {
+            if curr-text.len() > 0 {
+              segments.push((kind: "text", items: curr-text))
+              curr-text = ()
+            }
+            segments.push((kind: "block", item: child))
+          }
+        }
+        if curr-text.len() > 0 {
+          segments.push((kind: "text", items: curr-text))
+        }
+        [
+          #for seg in segments [
+            #if seg.kind == "text" [
+              #let run-body = [
+                #for tc in seg.items [
+                  #render-box-child(tc)
+                ]
+              ]
+              #render-textbox-text-run(run-body)
+            ] else [
+              #render-box-child(seg.item)
+            ]
+          ]
         ]
-      ]
+      } else {
+        [
+          #for child in blk.children [
+            #render-box-child(child)
+          ]
+        ]
+      }
       if is-floating {
         let box-el = render-textbox-container(breakable: false, above: 0pt, below: 0pt, inner-content)
         place-full-float(full-child, box-el)
