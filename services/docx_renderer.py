@@ -583,7 +583,7 @@ def render_docx_bytes(doc_model: ArticleDocument) -> bytes:
                 white_wrap._tbl.tblPr.append(
                     parse_xml(
                         f'<w:tblBorders {nsdecls("w")}>'
-                        f'<w:top w:val="single" w:sz="6" w:space="0" w:color="002855"/>'
+                        f'<w:top w:val="none"/>'
                         f'<w:left w:val="none"/><w:bottom w:val="none"/><w:right w:val="none"/>'
                         f'<w:insideH w:val="none"/><w:insideV w:val="none"/>'
                         f"</w:tblBorders>"

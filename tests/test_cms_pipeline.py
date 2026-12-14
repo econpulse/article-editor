@@ -2714,6 +2714,7 @@ def test_lukb_table_design_and_template_colors():
     )
     html_white = render_web_html(doc_white)
     assert "blk-table-wrap table-design-white" in html_white
+    assert ".blk-table-wrap.table-design-white" in html_white
     assert ".blk-richtext-textbox .blk-table-wrap.table-design-white" in html_white
 
     svgs_white = render_preview_svg_pages(doc_white)

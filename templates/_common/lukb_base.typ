@@ -891,7 +891,7 @@
       width: 100%,
       sticky: true,
       breakable: false,
-      stroke: (top: if is-factsheet { 0.6pt + lukb-navy } else { 0.75pt + lukb-navy }),
+      stroke: if is-white-design { none } else { (top: if is-factsheet { 0.6pt + lukb-navy } else { 0.75pt + lukb-navy }) },
       inset: (top: if is-factsheet { 4pt } else if is-margin { 6pt } else { 7pt }),
       above: 0pt,
       below: if blk.title != "" or blk.subtitle != "" { if is-factsheet { 3pt } else if is-margin { 5pt } else { 6pt } } else { 2pt }
