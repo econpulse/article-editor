@@ -444,16 +444,11 @@
       below: blw
     )[
       #show heading: it => it.body
-      #stack(
-        spacing: 4.5pt,
-        block(width: 100%)[
-          #set text(hyphenate: false)
-          #set par(leading: lead, justify: false)
-          // NOTIZ (vorherige Schrift): font: font-heading, weight: "medium"
-          #heading(level: eff-outline-level, outlined: do-outline)[#if link-blk != none { cms-link-block(link-blk, text(font: font-bold, weight: "bold", size: sz, fill: col)[#content-text]) } else { text(font: font-bold, weight: "bold", size: sz, fill: col)[#content-text] }]
-        ],
-        line(length: 100%, stroke: 0.75pt + lukb-navy)
-      )
+      #set text(hyphenate: false)
+      #set par(leading: lead, justify: false)
+      // NOTIZ (vorherige Schrift): font: font-heading, weight: "medium"
+      // TEST: Linie bei H1 testweise entfernt (vorher stack + line(length: 100%, stroke: 0.75pt + lukb-navy))
+      #heading(level: eff-outline-level, outlined: do-outline)[#if link-blk != none { cms-link-block(link-blk, text(font: font-bold, weight: "bold", size: sz, fill: col)[#content-text]) } else { text(font: font-bold, weight: "bold", size: sz, fill: col)[#content-text] }]
     ]
   } else {
     block(
@@ -1301,8 +1296,8 @@
   if style == "double" {
     block(
       width: 100%,
-      above: 1.2em,
-      below: 1.2em,
+      above: 2.0em,
+      below: 2.0em,
       stack(
         spacing: 2pt,
         line(length: 100%, stroke: 0.6pt + lukb-navy),
@@ -1313,11 +1308,11 @@
     let dash-pattern = if style == "dashed" { "dashed" } else if style == "dots" { "dotted" } else { none }
     block(
       width: 100%,
-      above: 1.2em,
-      below: 1.2em,
+      above: 2.0em,
+      below: 2.0em,
       line(
         length: 100%,
-        stroke: (paint: lukb-border, thickness: 0.75pt, dash: dash-pattern)
+        stroke: (paint: rgb("#94A3B8"), thickness: 0.75pt, dash: dash-pattern)
       )
     )
   }

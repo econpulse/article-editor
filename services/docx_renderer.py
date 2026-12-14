@@ -1042,7 +1042,7 @@ def render_docx_bytes(doc_model: ArticleDocument) -> bytes:
                 f'<w:tcBorders {nsdecls("w")}>'
                 f'<w:top w:val="none"/>'
                 f'<w:left w:val="none"/>'
-                f'<w:bottom w:val="{val_border}" w:sz="6" w:space="0" w:color="CBD5E1"/>'
+                f'<w:bottom w:val="{val_border}" w:sz="6" w:space="0" w:color="94A3B8"/>'
                 f'<w:right w:val="none"/>'
                 f"</w:tcBorders>"
             )
