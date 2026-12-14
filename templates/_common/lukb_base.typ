@@ -680,6 +680,8 @@
   let is-tufte-style = (style-variant == "tufte")
   let table-design = blk.at("table_design", default: "lukb_design")
   let is-lukb-design = (table-design == "lukb_design")
+  let in-box = blk.at("_in_box", default: false)
+  let box-line-col = if in-box { rgb("#94A3B8") } else { lukb-border }
 
   let tbl-box = block(
     width: 100%,
@@ -762,14 +764,14 @@
       stroke: (x, y) => if is-lukb-design {
         (
           top: if show-header {
-            if y == 0 { none } else if y == 1 { 0.7pt + lukb-text } else { 0.45pt + lukb-border }
+            if y == 0 { none } else if y == 1 { 0.7pt + lukb-text } else { 0.45pt + box-line-col }
           } else {
-            if y == 0 { none } else { 0.45pt + lukb-border }
+            if y == 0 { none } else { 0.45pt + box-line-col }
           },
           bottom: if show-header {
-            if y == 0 or y == main-rows-count { 0.7pt + lukb-text } else { 0.45pt + lukb-border }
+            if y == 0 or y == main-rows-count { 0.7pt + lukb-text } else { 0.45pt + box-line-col }
           } else {
-            if main-rows-count > 0 and y == main-rows-count - 1 { 0.7pt + lukb-text } else { 0.45pt + lukb-border }
+            if main-rows-count > 0 and y == main-rows-count - 1 { 0.7pt + lukb-text } else { 0.45pt + box-line-col }
           },
           left: none,
           right: none,
@@ -777,37 +779,60 @@
       } else {
         (
           top: if show-header {
-            if y == 0 { 0.8pt + lukb-navy } else if y == 1 { 0.8pt + lukb-navy } else { 0.4pt + lukb-border }
+            if y == 0 { 0.8pt + lukb-navy } else if y == 1 { 0.8pt + lukb-navy } else { 0.4pt + box-line-col }
           } else {
-            if y == 0 { 0.8pt + lukb-navy } else { 0.4pt + lukb-border }
+            if y == 0 { 0.8pt + lukb-navy } else { 0.4pt + box-line-col }
           },
           bottom: if show-header {
-            if y == main-rows-count { 0.8pt + lukb-navy } else if is-tufte-style { none } else { 0.4pt + lukb-border }
+            if y == main-rows-count { 0.8pt + lukb-navy } else if is-tufte-style { none } else { 0.4pt + box-line-col }
           } else {
-            if main-rows-count > 0 and y == main-rows-count - 1 { 0.8pt + lukb-navy } else if is-tufte-style { none } else { 0.4pt + lukb-border }
+            if main-rows-count > 0 and y == main-rows-count - 1 { 0.8pt + lukb-navy } else if is-tufte-style { none } else { 0.4pt + box-line-col }
           },
           ..(if is-tufte-style { (left: none, right: none) } else { (:) })
         )
       },
       fill: (x, y) => if is-lukb-design {
-        if show-header {
-          if y == 0 { white }
-          else if highlight-last and y == rows.len() { lukb-blue-100 }
-          else { white }
+        if in-box {
+          // Variante A: transparent auf Box-Farbe, Summenzeile dezent aufgehellt
+          if show-header {
+            if highlight-last and y == rows.len() { lukb-blue-50 } else { none }
+          } else {
+            if rows.len() > 0 and highlight-last and y == rows.len() - 1 { lukb-blue-50 } else { none }
+          }
         } else {
-          if rows.len() > 0 and highlight-last and y == rows.len() - 1 { lukb-blue-100 }
-          else { white }
+          if show-header {
+            if y == 0 { white }
+            else if highlight-last and y == rows.len() { lukb-blue-100 }
+            else { white }
+          } else {
+            if rows.len() > 0 and highlight-last and y == rows.len() - 1 { lukb-blue-100 }
+            else { white }
+          }
         }
       } else {
-        if show-header {
-          if y == 0 { if is-tufte-style { lukb-surface } else { lukb-navy } }
-          else if highlight-last and y == rows.len() { rgb("#E6EEF7") }
-          else if calc.even(y) { if is-tufte-style { rgb("#FAFBFD") } else { lukb-surface } }
-          else { white }
+        if in-box {
+          // Variante B: zartes Zebra (Box-Farbe / lukb-blue-50)
+          if show-header {
+            if y == 0 { if is-tufte-style { lukb-surface } else { lukb-navy } }
+            else if highlight-last and y == rows.len() { rgb("#9FD3FC") }
+            else if calc.even(y) { lukb-blue-50 }
+            else { none }
+          } else {
+            if rows.len() > 0 and highlight-last and y == rows.len() - 1 { rgb("#9FD3FC") }
+            else if calc.odd(y) { lukb-blue-50 }
+            else { none }
+          }
         } else {
-          if rows.len() > 0 and highlight-last and y == rows.len() - 1 { rgb("#E6EEF7") }
-          else if calc.odd(y) { if is-tufte-style { rgb("#FAFBFD") } else { lukb-surface } }
-          else { white }
+          if show-header {
+            if y == 0 { if is-tufte-style { lukb-surface } else { lukb-navy } }
+            else if highlight-last and y == rows.len() { rgb("#E6EEF7") }
+            else if calc.even(y) { if is-tufte-style { rgb("#FAFBFD") } else { lukb-surface } }
+            else { white }
+          } else {
+            if rows.len() > 0 and highlight-last and y == rows.len() - 1 { rgb("#E6EEF7") }
+            else if calc.odd(y) { if is-tufte-style { rgb("#FAFBFD") } else { lukb-surface } }
+            else { white }
+          }
         }
       },
       inset: (x: pad-x, y: pad-y),
@@ -1649,6 +1674,7 @@
       let bcopy = blk
       if in-box {
         bcopy.insert("layout", "column")
+        bcopy.insert("_in_box", true)
       } else if inline-full {
         bcopy.insert("_inline_full", true)
       }

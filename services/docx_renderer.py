@@ -443,7 +443,7 @@ def render_docx_bytes(doc_model: ArticleDocument) -> bytes:
     docx_inline_footnotes: list[dict[str, str]] = []
     docx_has_footnotes_block = False
 
-    def _render_block(container: Any, blk: dict[str, Any]) -> None:
+    def _render_block(container: Any, blk: dict[str, Any], in_box: bool = False) -> None:
         nonlocal docx_has_footnotes_block
         btype = blk.get("type")
         if btype == "heading":
@@ -622,7 +622,10 @@ def render_docx_bytes(doc_model: ArticleDocument) -> bytes:
                         cell = hdr_cells[c_idx]
                         cell.width = col_w
                         cell.vertical_alignment = WD_ALIGN_VERTICAL.TOP
-                        _set_docx_cell_background(cell, "FFFFFF" if is_lukb_design else "002855")
+                        _set_docx_cell_background(
+                            cell,
+                            ("BCE2FE" if in_box else "FFFFFF") if is_lukb_design else "002855",
+                        )
                         _set_docx_cell_margins(cell, top=hdr_pad_y, bottom=hdr_pad_y, left=150, right=150)
                         p = cell.paragraphs[0]
                         c_align = col.get("align")
@@ -644,9 +647,15 @@ def render_docx_bytes(doc_model: ArticleDocument) -> bytes:
                     is_last_row = (r_idx == len(rows) - 1)
                     row_cells = t.rows[r_idx + row_offset].cells
                     if is_lukb_design:
-                        bg_hex = "BCE2FE" if is_total else "FFFFFF"
+                        if in_box:
+                            bg_hex = "E4F4FE" if is_total else "BCE2FE"
+                        else:
+                            bg_hex = "BCE2FE" if is_total else "FFFFFF"
                     else:
-                        bg_hex = "E6EEF7" if is_total else ("F4F7FA" if r_idx % 2 == 1 else "FFFFFF")
+                        if in_box:
+                            bg_hex = "9FD3FC" if is_total else ("E4F4FE" if r_idx % 2 == 1 else "BCE2FE")
+                        else:
+                            bg_hex = "E6EEF7" if is_total else ("F4F7FA" if r_idx % 2 == 1 else "FFFFFF")
                     for c_idx, col in enumerate(cols):
                         col_w = Inches(total_table_inches * (weights[c_idx] / total_weight))
                         if not show_header:
@@ -1161,7 +1170,7 @@ def render_docx_bytes(doc_model: ArticleDocument) -> bytes:
             )
             tcPr.append(tcBorders)
             for child in blk.get("children", []):
-                _render_block(cell, child)
+                _render_block(cell, child, in_box=True)
             container.add_paragraph().paragraph_format.space_after = Pt(4)
 
         elif btype == "grid_group":

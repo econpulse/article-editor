@@ -1043,6 +1043,28 @@
       border-bottom: 1px solid #6B7787;
     }
 
+    /* Tabellen in farblicher Box: Variante A (LUKB Design: transparent) & Variante B (Standard: zartes Zebra) */
+    .blk-richtext-textbox table.lukb-data-table.table-design-lukb tbody td {
+      border-bottom-color: #94A3B8;
+    }
+
+    .blk-richtext-textbox table.lukb-data-table.table-design-lukb tbody tr.row-total td {
+      background: var(--lukb-blue-50);
+      border-top-color: #94A3B8;
+    }
+
+    .blk-richtext-textbox table.lukb-data-table:not(.table-design-lukb) tbody td {
+      border-bottom-color: #94A3B8;
+    }
+
+    .blk-richtext-textbox table.lukb-data-table:not(.table-design-lukb) tbody tr:nth-child(even) {
+      background: var(--lukb-blue-50);
+    }
+
+    .blk-richtext-textbox table.lukb-data-table:not(.table-design-lukb) tbody tr.row-total td {
+      background: #9FD3FC;
+    }
+
     .lukb-footer {
       margin: 0 44px 24px 44px;
       padding: 10px 0 0 0;
