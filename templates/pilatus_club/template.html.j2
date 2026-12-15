@@ -88,8 +88,18 @@
     .pilatus-hero-kicker {
       font-family: var(--font-heading);
       font-weight: 500;
+      font-size: 0.96rem;
+      letter-spacing: 0.03em;
+      color: #FFFFFF;
+      display: block;
+      margin-bottom: 6px;
+    }
+
+    .pilatus-hero-category {
+      font-family: var(--font-heading);
+      font-weight: 500;
       font-size: 0.82rem;
-      letter-spacing: 0.12em;
+      letter-spacing: 0.10em;
       color: #FFFFFF;
       text-transform: uppercase;
       display: block;
@@ -229,9 +239,9 @@
         </svg>
       </div>
       <div class="pilatus-hero-meta">
-        <span class="pilatus-hero-kicker">
-          PILATUS CLUB{% if article.metadata.category %} · {{ article.metadata.category | upper }}{% endif %}
-        </span>
+        {% if article.metadata.category %}
+        <span class="pilatus-hero-category">{{ article.metadata.category | upper }}</span>
+        {% endif %}
         {% if pub_date %}
         <span class="pilatus-hero-date">{{ pub_date }}</span>
         {% endif %}
@@ -239,6 +249,7 @@
     </div>
 
     <div class="pilatus-hero-center">
+      <span class="pilatus-hero-kicker">Pilatus Club</span>
       {% if article.metadata.subtitle %}
       <p class="pilatus-hero-subtitle">{{ article.metadata.subtitle }}</p>
       {% endif %}

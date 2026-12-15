@@ -95,6 +95,8 @@ def test_pilatus_club_html_render():
     assert ".blk-box-title" in html_lower
     assert "pilatus-page-relief" in html_lower
     assert "Veranstaltungsprogramm 2026" in html
+    assert '<span class="pilatus-hero-kicker">Pilatus Club</span>' in html
+    assert "PILATUS CLUB" not in html
 
     other_doc = _build_pilatus_club_sample()
     other_doc.template_id = "investment_focus"

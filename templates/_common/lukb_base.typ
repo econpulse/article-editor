@@ -519,21 +519,25 @@
         align(right + horizon)[
           #let cat-text = meta.at("category", default: "")
           #let pub-date = format-pub-date(meta.publication_date)
-          #cms-link-meta("meta-category")[
-            #text(font: font-heading, weight: "medium", size: 8.5pt, fill: white, tracking: 1.2pt)[
-              PILATUS CLUB#if cat-text != "" [ · #upper(cat-text)]
+          #if cat-text != "" [
+            #cms-link-meta("meta-category")[
+              #text(font: font-heading, weight: "medium", size: 8.5pt, fill: white, tracking: 1.0pt)[
+                #upper(cat-text)
+              ]
             ]
+            #if pub-date != "" [ #linebreak() ]
           ]
           #if pub-date != "" [
-            #linebreak()
             #cms-link-meta("meta-pub-date")[
               #text(font: font-body, weight: "light", size: 8.5pt, fill: rgb("#E2D6DC"))[#pub-date]
             ]
           ]
         ]
       )
-      #v(16pt)
+      #v(14pt)
       #align(center)[
+        #text(font: font-heading, weight: "medium", size: 10pt, fill: white, tracking: 0.3pt)[Pilatus Club]
+        #v(5pt)
         #if meta.subtitle != "" [
           #cms-link-meta("meta-subtitle")[
             #text(font: font-body, weight: "light", size: 9.5pt, fill: rgb("#E8DCE2"), tracking: 0.4pt)[#meta.subtitle]
