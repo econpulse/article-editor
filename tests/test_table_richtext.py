@@ -158,3 +158,43 @@ def test_render_docx_with_richtext_table_cells():
     cell_1_text = tbl.rows[1].cells[1].paragraphs[0].text
     assert "LUKB Portal" in cell_1_text
     assert "↗" in cell_1_text
+
+
+def test_inline_formatting_followed_by_parentheses_renders_pdf():
+    from services.html_to_typst import html_to_typst
+
+    markup = html_to_typst(
+        '<p>Text mit <strong>Fett</strong>(siehe Anhang) und '
+        '<strong>Fett </strong>(z. B. Details), '
+        '<em>Kursiv</em>(a b) sowie '
+        '<a href="https://www.lukb.ch">Link</a>(Info).</p>'
+    )
+    assert "#strong[Fett]\\(siehe Anhang\\)" in markup
+    assert "#strong[Fett ]\\(z. B. Details\\)" in markup
+
+    doc = ArticleDocument(
+        id="art_paren_1",
+        template="investment_focus",
+        metadata=ArticleMetadata(title="Klammer-Test"),
+        blocks=[
+            {
+                "id": "blk_rt_paren",
+                "type": "richtext",
+                "html": (
+                    "<p>Einleitung <strong>Begriff</strong>(siehe Anhang) "
+                    "und <strong>Wort </strong>(z. B. Erklärung).</p>"
+                ),
+            },
+            {
+                "id": "blk_tbl_paren",
+                "type": "table",
+                "title": "Tabelle",
+                "columns": [
+                    {"field": "col_1", "title": "Wert", "align": "left", "width": 100.0},
+                ],
+                "rows": [{"col_1": "<b>CHF</b>(inkl. MwSt.)"}],
+            },
+        ],
+    )
+    pdf_bytes = render_pdf_bytes(doc, interactive_links=True)
+    assert pdf_bytes.startswith(b"%PDF-")

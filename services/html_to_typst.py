@@ -271,6 +271,8 @@ def escape_typst_text(text: str) -> str:
         (">", "\\>"),
         ("[", "\\["),
         ("]", "\\]"),
+        ("(", "\\("),
+        (")", "\\)"),
         ("~", "\\~"),
     ]
     for src, target in replacements:
