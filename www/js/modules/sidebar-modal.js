@@ -594,10 +594,24 @@
         delBtn.type = "button";
         delBtn.className = "btn-lukb btn-lukb-danger-ghost btn-lukb-sm";
         delBtn.style.padding = "3px 7px";
-        delBtn.title = "Publikation löschen / archivieren";
+        const isArchived = item.status === "archived";
+        delBtn.title = isArchived
+          ? "Endgültig löschen (nur Administrator)"
+          : "Publikation löschen / archivieren";
         delBtn.textContent = "✕";
         delBtn.addEventListener("click", function (ev) {
           ev.stopPropagation();
+          if (isArchived) {
+            closePubModal();
+            if (window.Shiny && window.Shiny.setInputValue) {
+              window.Shiny.setInputValue(
+                "lukb_modal_article_action",
+                { action: "permanent_delete_prompt", id: item.id, ts: Date.now() },
+                { priority: "event" }
+              );
+            }
+            return;
+          }
           const isPub = item.status === "published";
           const promptMsg = isPub
             ? 'Die Publikation "' +

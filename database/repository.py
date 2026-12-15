@@ -14,7 +14,7 @@ import time
 import uuid
 from datetime import date, datetime, timezone
 from typing import Any
-from sqlalchemy import case, desc, func, or_, select, update
+from sqlalchemy import case, delete, desc, func, or_, select, update
 
 logger = logging.getLogger(__name__)
 
@@ -25,9 +25,12 @@ from database.models import (
     ArticleModel,
     ArticlePermissionModel,
     ArticleRevisionModel,
+    ArticleSuggestionModel,
     AssetModel,
     MediaEntryModel,
+    MediaUsageModel,
     MediaVersionModel,
+    PublicationJobModel,
     PublishedSnapshotModel,
     TimeSeriesModel,
     UserRoleModel,
@@ -957,6 +960,60 @@ def restore_article(article_id: str, user: str = "Investment Office") -> bool:
         expected_status="archived",
     )
     return doc is not None
+
+
+def permanently_delete_article(
+    article_id: str,
+    user: str = "Investment Office",
+) -> bool:
+    """
+    Löscht einen bereits archivierten Artikel endgültig und unwiderruflich aus der Datenbank (Hard-Delete).
+    Schutzregeln:
+    - Nur Artikel im Status 'archived' können endgültig gelöscht werden.
+    - Der letzte verbleibende Artikel in der Datenbank wird nicht gelöscht.
+    """
+    with get_db_session() as session:
+        row = session.get(ArticleModel, article_id)
+        if not row or row.status != "archived":
+            return False
+
+        total_all = session.execute(select(func.count()).select_from(ArticleModel)).scalar_one()
+        if int(total_all or 0) <= 1:
+            return False
+
+        title = row.title or article_id
+
+        # Verknüpfte Datensätze explizit bereinigen (unabhängig von DB-Cascade-Einstellungen)
+        session.execute(delete(AssetModel).where(AssetModel.article_id == article_id))
+        session.execute(
+            update(MediaEntryModel)
+            .where(MediaEntryModel.origin_article_id == article_id)
+            .values(origin_article_id=None)
+        )
+        for rel_model in (
+            ArticleRevisionModel,
+            PublishedSnapshotModel,
+            ArticlePermissionModel,
+            PublicationJobModel,
+            MediaUsageModel,
+            ArticleSuggestionModel,
+        ):
+            session.execute(delete(rel_model).where(rel_model.article_id == article_id))
+
+        session.delete(row)
+
+    try:
+        record_audit_log(
+            actor=user,
+            action="article_permanently_deleted",
+            target_type="article",
+            target_id=article_id,
+            details=f"Archivierte Publikation «{title}» endgültig gelöscht.",
+        )
+    except Exception:
+        logger.debug("Audit-Log für article_permanently_deleted fehlgeschlagen", exc_info=True)
+
+    return True
 
 
 def publish_article_to_portal(

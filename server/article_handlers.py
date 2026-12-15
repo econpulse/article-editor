@@ -9,7 +9,7 @@ import asyncio
 import logging
 from shiny import Inputs, Outputs, Session, reactive, ui
 
-from config import can_delete
+from config import can_delete, is_global_admin
 from database.repository import (
     count_articles,
     create_new_article,
@@ -17,6 +17,7 @@ from database.repository import (
     duplicate_article,
     get_article,
     get_first_article_id,
+    permanently_delete_article,
     restore_article,
 )
 from server.collab import broadcast_article_list_to_all
@@ -32,6 +33,58 @@ def register_article_handlers(
     state: SessionState,
 ) -> None:
     """Registriert alle Artikel-CRUD- und Navigations-Events an der Session."""
+
+    pending_permanent_delete_id: reactive.Value[str] = reactive.Value("")
+
+    async def _prompt_permanent_delete(target_id: str, title: str) -> None:
+        user = state.current_user
+        if not await asyncio.to_thread(is_global_admin, user) or not await asyncio.to_thread(
+            state.can_access_article, target_id, "edit", allow_admin_override=True
+        ):
+            ui.notification_show(
+                "Nur Administratoren dürfen archivierte Publikationen endgültig löschen.",
+                type="warning",
+                duration=5,
+            )
+            return
+
+        total_all = await asyncio.to_thread(count_articles, include_archived=True)
+        if total_all <= 1:
+            ui.notification_show(
+                "Der letzte verbleibende Artikel kann nicht gelöscht werden.",
+                type="warning",
+                duration=4,
+            )
+            return
+
+        pending_permanent_delete_id.set(target_id)
+        ui.modal_show(
+            ui.modal(
+                ui.div(
+                    ui.p(
+                        f"Möchten Sie die archivierte Publikation «{title}» endgültig und unwiderruflich löschen?",
+                        style="font-weight:600;color:#c0392b;font-size:14.5px;margin-bottom:8px;",
+                    ),
+                    ui.p(
+                        "Dieser Vorgang entfernt den Artikel inklusive aller Revisionen, Kommentare/Vorschläge und zugehörigen Assets dauerhaft aus der Datenbank. "
+                        "Eine Wiederherstellung ist danach nicht mehr möglich.",
+                        style="color:#5A687C;font-size:13px;line-height:1.5;margin-bottom:0;",
+                    ),
+                ),
+                title="Archivierte Publikation endgültig löschen",
+                footer=ui.div(
+                    ui.modal_button("Abbrechen", class_="btn-lukb btn-lukb-ghost"),
+                    ui.input_action_button(
+                        "btn_confirm_permanent_delete_article",
+                        "Endgültig löschen",
+                        class_="btn-lukb btn-lukb-danger",
+                    ),
+                    style="display:flex;gap:10px;justify-content:flex-end;width:100%;",
+                ),
+                size="m",
+                easy_close=True,
+            )
+        )
 
     # Initiales Laden beim Sitzungsstart
     @reactive.effect
@@ -107,6 +160,11 @@ def register_article_handlers(
                 type="warning",
                 duration=5,
             )
+            return
+
+        # Bereits archivierte Publikation -> Sicherheits-Modal für endgültiges Löschen (nur Admin)
+        if doc.status == "archived":
+            await _prompt_permanent_delete(aid, doc.metadata.title or aid)
             return
 
         # Sicherheits-Bestätigungsdialog für Soft-Delete (inkl. automatischer Portal-Rücknahme falls publiziert)
@@ -215,6 +273,54 @@ def register_article_handlers(
         await broadcast_article_list_to_all(exclude_session_id=state.session_id)
         ui.notification_show("Publikation wurde in das Archiv verschoben (Soft-Delete).", type="message", duration=4)
 
+    # Bestätigung des endgültigen Löschens aus dem Archiv (nur Admin)
+    @reactive.effect
+    @reactive.event(input.btn_confirm_permanent_delete_article)
+    @guard_async_effect(logger, "Archivierten Artikel endgültig löschen", state)
+    async def _on_confirm_permanent_delete_article() -> None:
+        ui.modal_remove()
+        target_id = pending_permanent_delete_id.get()
+        pending_permanent_delete_id.set("")
+        if not target_id:
+            return
+
+        user = state.current_user
+        if not await asyncio.to_thread(is_global_admin, user) or not await asyncio.to_thread(
+            state.can_access_article, target_id, "edit", allow_admin_override=True
+        ):
+            ui.notification_show(
+                "Nur Administratoren dürfen archivierte Publikationen endgültig löschen.",
+                type="warning",
+                duration=5,
+            )
+            return
+
+        total_all = await asyncio.to_thread(count_articles, include_archived=True)
+        if total_all <= 1:
+            ui.notification_show(
+                "Der letzte verbleibende Artikel kann nicht gelöscht werden.",
+                type="warning",
+                duration=4,
+            )
+            return
+
+        ok = await asyncio.to_thread(permanently_delete_article, target_id, user=user)
+        if not ok:
+            ui.notification_show(
+                "Die Publikation konnte nicht endgültig gelöscht werden (nur archivierte Artikel löschbar).",
+                type="warning",
+                duration=4,
+            )
+            return
+
+        if state.current_article_id.get() == target_id:
+            next_id = await asyncio.to_thread(get_first_article_id, user_id=state.current_user_id)
+            await state.load_and_broadcast_article(next_id or "")
+        else:
+            await state.send_article_list(state.current_article_id.get())
+        await broadcast_article_list_to_all(exclude_session_id=state.session_id)
+        ui.notification_show("Archivierte Publikation wurde endgültig gelöscht.", type="message", duration=4)
+
     # Artikel aus dem Archiv wiederherstellen (Restore)
     @reactive.effect
     @reactive.event(input.btn_restore_article)
@@ -270,6 +376,11 @@ def register_article_handlers(
                 await state.load_and_broadcast_article(dup_doc.id)
                 await broadcast_article_list_to_all(exclude_session_id=state.session_id)
                 ui.notification_show("Publikation wurde dupliziert.", type="message", duration=3)
+        elif action == "permanent_delete_prompt" and target_id:
+            target_doc = await asyncio.to_thread(get_article, target_id)
+            if not target_doc:
+                return
+            await _prompt_permanent_delete(target_id, target_doc.metadata.title or target_id)
         elif action == "delete" and target_id:
             user = state.current_user
             if not await asyncio.to_thread(can_delete, user) or not await asyncio.to_thread(
@@ -279,6 +390,9 @@ def register_article_handlers(
                 return
             target_doc = await asyncio.to_thread(get_article, target_id)
             if not target_doc:
+                return
+            if target_doc.status == "archived":
+                await _prompt_permanent_delete(target_id, target_doc.metadata.title or target_id)
                 return
             total_articles = await asyncio.to_thread(count_articles)
             if total_articles <= 1:

@@ -491,3 +491,117 @@ def test_admin_dashboard_does_not_reopen_modal_on_actions(monkeypatch):
             if ur:
                 s.delete(ur)
         delete_article(doc.id, force=True)
+
+
+def test_permanently_delete_archived_article(monkeypatch) -> None:
+    from types import SimpleNamespace
+
+    from database.models import ArticlePermissionModel, ArticleRevisionModel, AssetModel
+    from database.repository import get_article, permanently_delete_article
+    from server import article_handlers
+
+    init_db_and_seed()
+    owner_uid = f"owner.del.{uuid.uuid4().hex[:6]}@lukb.ch"
+    doc = create_new_article(user=owner_uid)
+
+    # Asset für diesen Artikel anlegen
+    asset_id = f"asset_del_{uuid.uuid4().hex[:8]}"
+    with get_db_session() as s:
+        s.add(
+            AssetModel(
+                id=asset_id,
+                article_id=doc.id,
+                filename="test.png",
+                mime_type="image/png",
+                data=b"pngbytes",
+            )
+        )
+
+    # 1. Nicht-archivierter Artikel darf nicht endgültig gelöscht werden
+    assert permanently_delete_article(doc.id, user="admin@lukb.ch") is False
+    assert get_article(doc.id) is not None
+
+    # 2. Nach Soft-Delete (Archivierung) funktioniert das endgültige Löschen inkl. Bereinigung
+    assert delete_article(doc.id, user=owner_uid, force=True) is True
+    archived_doc = get_article(doc.id)
+    assert archived_doc is not None and archived_doc.status == "archived"
+
+    # Sicherheits-Dialog im Handler prüfen (Nicht-Admin wird geblockt, Admin bekommt Modal)
+    effects: dict = {}
+    shown_modals: list = []
+    notifications: list = []
+
+    class _FakeReactiveValue:
+        def __init__(self, val=None):
+            self._v = val
+
+        def get(self):
+            return self._v
+
+        def set(self, v):
+            self._v = v
+
+    class _FakeReactive:
+        Value = _FakeReactiveValue
+
+        @staticmethod
+        def effect(fn):
+            effects[fn.__name__] = fn
+            return fn
+
+        @staticmethod
+        def event(*_a, **_kw):
+            return lambda fn: fn
+
+    class _FakeInput:
+        def __getattr__(self, _name):
+            return lambda: None
+
+    class _FakeState:
+        session_id = "sess_del_test"
+        current_user = owner_uid
+        current_user_id = owner_uid
+        current_article_id = _FakeReactiveValue(doc.id)
+        current_doc = _FakeReactiveValue(archived_doc)
+
+        def can_access_article(self, *_a, **_kw):
+            return True
+
+        async def load_and_broadcast_article(self, *_a, **_kw):
+            return None
+
+        async def send_article_list(self, *_a, **_kw):
+            return None
+
+    async def _noop_async(*_a, **_kw):
+        return None
+
+    monkeypatch.setattr(article_handlers, "reactive", _FakeReactive)
+    monkeypatch.setattr(article_handlers.ui, "modal_show", lambda m: shown_modals.append(m))
+    monkeypatch.setattr(article_handlers.ui, "modal_remove", lambda: None)
+    monkeypatch.setattr(article_handlers.ui, "notification_show", lambda msg, **kw: notifications.append(msg))
+    monkeypatch.setattr(article_handlers, "broadcast_article_list_to_all", _noop_async)
+
+    state_obj = _FakeState()
+    article_handlers.register_article_handlers(_FakeInput(), lambda *_a, **_kw: None, SimpleNamespace(id="s"), state_obj)
+
+    # Nicht-Admin wird abgelehnt
+    monkeypatch.setattr(article_handlers, "is_global_admin", lambda _u: False)
+    asyncio.run(effects["_on_delete_article"]())
+    assert len(shown_modals) == 0
+    assert any("Nur Administratoren" in m for m in notifications)
+
+    # Admin erhält Sicherheits-Bestätigungsdialog
+    monkeypatch.setattr(article_handlers, "is_global_admin", lambda _u: True)
+    asyncio.run(effects["_on_delete_article"]())
+    assert len(shown_modals) == 1
+    assert "btn_confirm_permanent_delete_article" in str(shown_modals[0])
+
+    # Bestätigung löscht Artikel endgültig aus DB
+    asyncio.run(effects["_on_confirm_permanent_delete_article"]())
+    assert get_article(doc.id) is None
+    with get_db_session() as s:
+        assert s.get(ArticleModel, doc.id) is None
+        assert s.get(AssetModel, asset_id) is None
+        assert s.query(ArticleRevisionModel).filter_by(article_id=doc.id).count() == 0
+        assert s.query(ArticlePermissionModel).filter_by(article_id=doc.id).count() == 0
