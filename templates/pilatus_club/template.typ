@@ -69,5 +69,6 @@
   heading-font: font-serif,
   h1-fill: pilatus-berry-900,
   h2-fill: pilatus-berry-700,
+  box-title-fill: pilatus-berry-900,
   first-page-bottom-reserve: 5.25cm,
 )

@@ -132,3 +132,31 @@ def test_lookback_and_db_chart_svg_generation():
     svg = generate_db_chart_svg(blk.model_dump(), embed_fonts=False)
     assert "<svg" in svg
     assert "US CPI Test (% YoY)" in svg
+
+
+def test_auto_legend_aligns_columns_vertically():
+    from services.chart_common import layout_legend_items
+
+    labels = [
+        "SNB Leitzins (CHF)",
+        "EZB Einlagesatz (EUR)",
+        "US Fed Funds Rate (USD)",
+        "Eidgenossen 10J Rendite (%)",
+        "Inflation Schweiz YoY (%)",
+    ]
+    layout = layout_legend_items(
+        labels=labels,
+        font_size=20.5,
+        max_width=760.0,
+        icon_area_width=34.0,
+        explicit_columns=None,
+    )
+    assert layout.effective_columns == 2
+    assert len(layout.items) == 5
+    # Spalte 1 (SNB, US Fed, Inflation) startet bei x = 0.0
+    assert layout.items[0].x_offset == 0.0
+    assert layout.items[2].x_offset == 0.0
+    assert layout.items[4].x_offset == 0.0
+    # Spalte 2 (EZB, Eidgenossen) ist vertikal exakt bündig ausgerichtet
+    assert layout.items[1].x_offset == layout.items[3].x_offset
+    assert layout.items[1].x_offset > 0.0

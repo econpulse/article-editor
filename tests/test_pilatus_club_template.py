@@ -122,4 +122,4 @@ def test_pilatus_club_exclusive_chart_palette():
     assert resolve_chart_palette(blk) == LUKB_CHART_PALETTE
     assert resolve_chart_palette(blk, template_id="investment_focus") == LUKB_CHART_PALETTE
     assert resolve_chart_palette(blk, template_id="pilatus_club") == PILATUS_CLUB_CHART_PALETTE
-    assert PILATUS_CLUB_CHART_PALETTE == ["#2F0823", "#590E40", "#7D1B54", "#6A5646", "#4D4D4D"]
+    assert PILATUS_CLUB_CHART_PALETTE == ["#2F0823", "#7D1B54", "#6A5646", "#005A9C", "#64BEFF"]

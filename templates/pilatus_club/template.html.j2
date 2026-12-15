@@ -46,7 +46,8 @@
       border-bottom: 3px solid var(--pilatus-gold);
       border-radius: 0;
       overflow: hidden;
-      padding: 28px 44px 28px 44px;
+      height: 312px;
+      padding: 24px 44px 4.2rem 44px;
       margin: 0 -44px 20px -44px;
       display: flex;
       flex-direction: column;
@@ -72,7 +73,7 @@
       align-items: center;
       flex-wrap: wrap;
       gap: 12px;
-      margin-bottom: 18px;
+      margin-bottom: 10px;
     }
 
     .pilatus-hero-logo svg {
@@ -88,11 +89,11 @@
     .pilatus-hero-kicker {
       font-family: var(--font-heading);
       font-weight: 500;
-      font-size: 0.96rem;
+      font-size: 1.44rem;
       letter-spacing: 0.03em;
       color: #FFFFFF;
       display: block;
-      margin-bottom: 6px;
+      margin-bottom: 2.475rem;
     }
 
     .pilatus-hero-category {
@@ -108,7 +109,7 @@
     .pilatus-hero-date {
       font-family: var(--font-body);
       font-weight: 300;
-      font-size: 0.86rem;
+      font-size: 1.02rem;
       color: #E2D6DC;
       display: block;
       margin-top: 2px;
@@ -121,20 +122,28 @@
       padding: 0 12px;
     }
 
+    .pilatus-hero-title-box {
+      min-height: 7.2rem;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+    }
+
     .pilatus-hero-subtitle {
       font-family: var(--font-body);
       font-weight: 300;
       font-size: 0.96rem;
       letter-spacing: 0.03em;
       color: #E8DCE2;
-      margin: 0 0 6px 0;
+      margin: 0 0 3px 0;
     }
 
     .pilatus-hero-banner .lukb-title {
       font-family: var(--font-serif);
       font-weight: 300;
       color: #FFFFFF;
-      font-size: 2.2rem;
+      font-size: 3.3rem;
       line-height: 1.2;
       letter-spacing: -0.01em;
       margin: 0;
@@ -250,10 +259,12 @@
 
     <div class="pilatus-hero-center">
       <span class="pilatus-hero-kicker">Pilatus Club</span>
-      {% if article.metadata.subtitle %}
-      <p class="pilatus-hero-subtitle">{{ article.metadata.subtitle }}</p>
-      {% endif %}
-      <h1 class="lukb-title">{{ article.metadata.title }}</h1>
+      <div class="pilatus-hero-title-box">
+        {% if article.metadata.subtitle %}
+        <p class="pilatus-hero-subtitle">{{ article.metadata.subtitle }}</p>
+        {% endif %}
+        <h1 class="lukb-title">{{ article.metadata.title }}</h1>
+      </div>
     </div>
   </div>
 

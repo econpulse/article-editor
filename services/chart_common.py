@@ -37,13 +37,13 @@ LUKB_CHART_PALETTE: list[str] = [
 ]
 
 # Exklusive LUKB-Standardpalette für das Pilatus-Club-Template:
-# Berry 900, Berry 700, Berry 500, Gold, Anthrazit
+# Berry 900, Berry 500, Pilatus Gold, LUKB Blau, LUKB Blau 300
 PILATUS_CLUB_CHART_PALETTE: list[str] = [
     "#2F0823",
-    "#590E40",
     "#7D1B54",
     "#6A5646",
-    "#4D4D4D",
+    "#005A9C",
+    "#64BEFF",
 ]
 
 CHART_PALETTES: dict[str, dict[str, Any]] = {
@@ -298,8 +298,9 @@ def layout_legend_items(
     - Bei `explicit_columns >= 1`: Reduziert die Spaltenzahl automatisch, falls die Einträge
       sonst die `max_width` sprengen würden. Passt ein Eintrag auch bei 1 Spalte nicht in
       `max_width`, wird er innerhalb der Spalte umgebrochen.
-    - Bei `explicit_columns is None` (Auto): Kompaktes Flow-Wrap; Einträge, die breiter als
-      `max_width` sind, werden umgebrochen.
+    - Bei `explicit_columns is None` (Auto): Kompakte Einzelzeile, solange alle Einträge
+      nebeneinander passen; bei mehreren Zeilen automatisches Spalten-Grid mit vertikaler
+      Ausrichtung aller Spalten.
     - Mehrzeilige Zeilen erhöhen dynamisch den vertikalen Abstand zur nächsten Legend-Zeile.
     """
     if not labels:
@@ -314,18 +315,19 @@ def layout_legend_items(
     placements: list[tuple[float, int, float]] = []  # (x_offset, row_idx, max_text_w)
     effective_cols: int | None = None
 
-    if explicit_columns is None:
+    fits_single_row = (
+        sum(item_widths) + max(0, len(labels) - 1) * item_gap <= max_width
+    )
+    if explicit_columns is None and fits_single_row:
         cur_x = 0.0
-        row_idx = 0
         for w in item_widths:
-            if cur_x > 0.0 and cur_x + w > max_width:
-                row_idx += 1
-                cur_x = 0.0
             avail_text_w = max(40.0, max_width - cur_x - icon_area_width + 1.0)
-            placements.append((cur_x, row_idx, avail_text_w))
+            placements.append((cur_x, 0, avail_text_w))
             cur_x += w + item_gap
+        effective_cols = len(labels)
     else:
-        cols = max(1, min(explicit_columns, len(labels)))
+        target_cols = explicit_columns if explicit_columns is not None else len(labels)
+        cols = max(1, min(target_cols, len(labels)))
         min_gap = min(item_gap, 10.0)
         while cols > 1:
             col_widths = [

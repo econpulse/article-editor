@@ -504,13 +504,19 @@
 }
 
 #let render-pilatus-header(meta) = {
+  let title-sz = 30.75pt
+  let bottom-gap = 1.5 * title-sz - 8pt
+  let kicker-gap = 0.75 * title-sz
+  let title-box-h = 64pt
   pad(left: -page-side-margin, right: -page-side-margin, top: -page-top-margin)[
     #block(
       width: page-w,
+      height: 202pt,
       fill: pilatus-berry-900,
       stroke: (bottom: 2.2pt + pilatus-gold),
-      inset: (x: page-side-margin, top: 1.25cm, bottom: 20pt),
+      inset: (x: page-side-margin, top: 1.25cm, bottom: bottom-gap),
     )[
+      #set par(spacing: 0pt)
       #grid(
         columns: (auto, 1fr),
         align(left + horizon)[
@@ -529,25 +535,29 @@
           ]
           #if pub-date != "" [
             #cms-link-meta("meta-pub-date")[
-              #text(font: font-body, weight: "light", size: 8.5pt, fill: rgb("#E2D6DC"))[#pub-date]
+              #text(font: font-body, weight: "light", size: 10.5pt, fill: rgb("#E2D6DC"))[#pub-date]
             ]
           ]
         ]
       )
-      #v(14pt)
+      #v(1fr)
       #align(center)[
-        #text(font: font-heading, weight: "medium", size: 10pt, fill: white, tracking: 0.3pt)[Pilatus Club]
-        #v(5pt)
-        #if meta.subtitle != "" [
-          #cms-link-meta("meta-subtitle")[
-            #text(font: font-body, weight: "light", size: 9.5pt, fill: rgb("#E8DCE2"), tracking: 0.4pt)[#meta.subtitle]
+        #text(font: font-heading, weight: "medium", size: 15pt, fill: white, tracking: 0.3pt)[Pilatus Club]
+        #v(kicker-gap)
+        #block(width: 100%, height: title-box-h)[
+          #align(center + horizon)[
+            #if meta.subtitle != "" [
+              #cms-link-meta("meta-subtitle")[
+                #text(font: font-body, weight: "light", size: 9.5pt, fill: rgb("#E8DCE2"), tracking: 0.4pt)[#meta.subtitle]
+              ]
+              #v(4pt)
+            ]
+            #set par(justify: false, leading: 0.35em)
+            #set text(hyphenate: false)
+            #cms-link-meta("meta-title")[
+              #text(font: font-serif, weight: "light", size: title-sz, fill: white)[#meta.title]
+            ]
           ]
-          #v(4pt)
-        ]
-        #set par(justify: false, leading: 0.36em)
-        #set text(hyphenate: false)
-        #cms-link-meta("meta-title")[
-          #text(font: font-serif, weight: "light", size: 20.5pt, fill: white)[#meta.title]
         ]
       ]
     ]
@@ -719,12 +729,13 @@
   sub-below: 0pt,
   sticky-blocks: false,
   heading-font: none,
+  heading-fill: none,
 ) = {
   let eff-title-below-sub = if title-below-with-sub == auto { if is-margin { 4.5pt } else { 5.5pt } } else { title-below-with-sub }
   if title != "" [
     #block(sticky: sticky-blocks, breakable: false, above: 0pt, below: if subtitle != "" { eff-title-below-sub } else { title-below-no-sub })[
       #set par(leading: 0.28em, justify: false)
-      #text(font: if heading-font != none { heading-font } else { font-heading }, weight: if heading-font != none { "light" } else { "medium" }, size: title-sz, fill: lukb-navy)[#title]
+      #text(font: if heading-font != none { heading-font } else { font-heading }, weight: if heading-font != none { "light" } else { "medium" }, size: title-sz, fill: if heading-fill != none { heading-fill } else { lukb-navy })[#title]
     ]
   ]
   if subtitle != "" [
@@ -758,7 +769,7 @@
   ]
 }
 
-#let render-figure-box(blk, is-margin: false, allow-float: true, heading-font: none) = {
+#let render-figure-box(blk, is-margin: false, allow-float: true, heading-font: none, heading-fill: none) = {
   let is-floating = allow-float and (not is-margin) and (blk.at("layout", default: "column") == "full") and (not blk.at("_inline_full", default: false))
   let title-sz = if is-margin { 8.8pt } else { 10pt }
   let sub-sz = if is-margin { 7.6pt } else { 8.3pt }
@@ -784,6 +795,7 @@
       sub-below: if is-margin { 5pt } else { 6pt },
       sticky-blocks: true,
       heading-font: heading-font,
+      heading-fill: heading-fill,
     )
     #if img-path != "" [
       #if scale-mode == "original" [
@@ -834,7 +846,7 @@
   }
 }
 
-#let render-table-box(blk, is-margin: false, allow-float: true, style-variant: "navy", heading-font: none) = {
+#let render-table-box(blk, is-margin: false, allow-float: true, style-variant: "navy", heading-font: none, heading-fill: none) = {
   let cols = blk.columns
   let rows = blk.rows
   let col-count = if cols.len() > 0 { cols.len() } else { 1 }
@@ -911,6 +923,7 @@
         is-margin: is-margin,
         title-below-with-sub: if is-margin { 4pt } else { 5.5pt },
         heading-font: heading-font,
+        heading-fill: heading-fill,
       )
     ]
 
@@ -1161,7 +1174,7 @@
   }
 }
 
-#let render-media-text-box(blk, is-margin: false, allow-float: true, heading-font: none) = {
+#let render-media-text-box(blk, is-margin: false, allow-float: true, heading-font: none, heading-fill: none) = {
   let is-floating = allow-float and (not is-margin) and (blk.at("layout", default: "full") == "full") and (not blk.at("_inline_full", default: false))
   let style-preset = blk.at("style_preset", default: "plain")
   let is-zebra = (style-preset == "zebra")
@@ -1226,7 +1239,7 @@
   )[
     #if title-txt != "" [
       #block(above: 0pt, below: 6pt)[
-        #text(font: if heading-font != none { heading-font } else { font-heading }, weight: if heading-font != none { "light" } else { "medium" }, size: 10pt, fill: lukb-navy)[#title-txt]
+        #text(font: if heading-font != none { heading-font } else { font-heading }, weight: if heading-font != none { "light" } else { "medium" }, size: 10pt, fill: if heading-fill != none { heading-fill } else { lukb-navy })[#title-txt]
       ]
     ]
     #layout(bounds => {
@@ -1353,7 +1366,7 @@
   ]
 }
 
-#let render-kpi-cards-box(blk, is-margin: false, allow-float: true, heading-font: none) = {
+#let render-kpi-cards-box(blk, is-margin: false, allow-float: true, heading-font: none, heading-fill: none) = {
   let is-floating = allow-float and (not is-margin) and (blk.at("layout", default: "full") == "full") and (not blk.at("_inline_full", default: false))
   let title-txt = str(blk.at("title", default: "")).trim()
   let sub-txt = str(blk.at("subtitle", default: "")).trim()
@@ -1497,6 +1510,7 @@
         sub-below: if is-margin { 4.5pt } else { 6pt },
         sticky-blocks: true,
         heading-font: heading-font,
+        heading-fill: heading-fill,
       )
     ]
     #if cards.len() > 0 [
@@ -1558,7 +1572,7 @@
   }
 }
 
-#let render-footnotes-box(title, items, heading-font: none) = {
+#let render-footnotes-box(title, items, heading-font: none, heading-fill: none) = {
   if items.len() == 0 { return }
   block(
     width: 100%,
@@ -1569,7 +1583,7 @@
     below: 1.1em
   )[
     #if title != "" [
-      #text(font: if heading-font != none { heading-font } else { font-heading }, weight: if heading-font != none { "light" } else { "medium" }, size: 10.8pt, fill: lukb-blue)[#title]
+      #text(font: if heading-font != none { heading-font } else { font-heading }, weight: if heading-font != none { "light" } else { "medium" }, size: 10.8pt, fill: if heading-fill != none { heading-fill } else { lukb-blue })[#title]
       #v(4pt)
     ]
     #for item in items [
@@ -1586,7 +1600,7 @@
   ]
 }
 
-#let render-glossary-box(title, items, two-columns: false, heading-font: none) = {
+#let render-glossary-box(title, items, two-columns: false, heading-font: none, heading-fill: none) = {
   if items.len() == 0 { return }
   block(
     width: 100%,
@@ -1597,7 +1611,7 @@
     below: 1.1em
   )[
     #if title != "" [
-      #text(font: if heading-font != none { heading-font } else { font-heading }, weight: if heading-font != none { "light" } else { "medium" }, size: 10.8pt, fill: lukb-blue)[#title]
+      #text(font: if heading-font != none { heading-font } else { font-heading }, weight: if heading-font != none { "light" } else { "medium" }, size: 10.8pt, fill: if heading-fill != none { heading-fill } else { lukb-blue })[#title]
       #v(5pt)
     ]
     #let render-glossary-entry(item) = {
@@ -1627,7 +1641,7 @@
   ]
 }
 
-#let render-publications-box(title, items, two-columns: false, heading-font: none) = {
+#let render-publications-box(title, items, two-columns: false, heading-font: none, heading-fill: none) = {
   let active-items = items.filter(it => it.at("enabled", default: true))
   if active-items.len() == 0 { return }
 
@@ -1667,7 +1681,7 @@
   )[
     #if title != "" [
       #block(above: 0pt, below: 8pt)[
-        #text(font: if heading-font != none { heading-font } else { font-heading }, weight: if heading-font != none { "light" } else { "medium" }, size: 10.8pt, fill: lukb-navy)[#title]
+        #text(font: if heading-font != none { heading-font } else { font-heading }, weight: if heading-font != none { "light" } else { "medium" }, size: 10.8pt, fill: if heading-fill != none { heading-fill } else { lukb-navy })[#title]
       ]
     ]
     #if two-columns [
@@ -1875,6 +1889,7 @@
   heading-font: none,
   h1-fill: none,
   h2-fill: none,
+  box-title-fill: none,
 ) = {
   let can-float = allow-float and (not in-box) and (not inline-full)
   if blk.type == "colbreak" {
@@ -1914,7 +1929,7 @@
       } else if inline-full {
         bcopy.insert("_inline_full", true)
       }
-      render-figure-box(bcopy, is-margin: is-margin, allow-float: allow-float, heading-font: heading-font)
+      render-figure-box(bcopy, is-margin: is-margin, allow-float: allow-float, heading-font: heading-font, heading-fill: box-title-fill)
     } else if blk.type == "table" {
       let bcopy = blk
       if in-box {
@@ -1926,7 +1941,7 @@
       if in-textbox {
         bcopy.insert("_in_textbox", true)
       }
-      render-table-box(bcopy, is-margin: is-margin, allow-float: allow-float, style-variant: table-style, heading-font: heading-font)
+      render-table-box(bcopy, is-margin: is-margin, allow-float: allow-float, style-variant: table-style, heading-font: heading-font, heading-fill: box-title-fill)
     } else if blk.type == "media_text" {
       let bcopy = blk
       if in-box {
@@ -1934,7 +1949,7 @@
       } else if inline-full {
         bcopy.insert("_inline_full", true)
       }
-      render-media-text-box(bcopy, is-margin: is-margin, allow-float: allow-float, heading-font: heading-font)
+      render-media-text-box(bcopy, is-margin: is-margin, allow-float: allow-float, heading-font: heading-font, heading-fill: box-title-fill)
     } else if blk.type == "kpi_cards" {
       let bcopy = blk
       if in-box {
@@ -1942,7 +1957,7 @@
       } else if inline-full {
         bcopy.insert("_inline_full", true)
       }
-      render-kpi-cards-box(bcopy, is-margin: is-margin, allow-float: allow-float, heading-font: heading-font)
+      render-kpi-cards-box(bcopy, is-margin: is-margin, allow-float: allow-float, heading-font: heading-font, heading-fill: box-title-fill)
     } else if blk.type == "textbox_group" {
       let has-colbreak = blk.children.any(c => c.type == "colbreak")
       let full-child = find-textbox-full-child(blk)
@@ -1964,6 +1979,7 @@
         heading-font: heading-font,
         h1-fill: h1-fill,
         h2-fill: h2-fill,
+        box-title-fill: box-title-fill,
       )
       let inner-content = if is-two-col-full-box {
         let segments = ()
@@ -2049,6 +2065,7 @@
           heading-font: heading-font,
           h1-fill: h1-fill,
           h2-fill: h2-fill,
+          box-title-fill: box-title-fill,
         ),
       )
     } else if blk.type == "spacer" {
@@ -2069,6 +2086,7 @@
         get-typst-attr(blk, "title", default: "Anmerkungen & Quellen"),
         get-typst-attr(blk, "items", default: ()),
         heading-font: heading-font,
+        heading-fill: box-title-fill,
       )
       maybe-place-bottom(blk, fn-box, can-float)
     } else if blk.type == "glossary" {
@@ -2076,6 +2094,7 @@
         get-typst-attr(blk, "title", default: "Glossar & Begriffserklärungen"),
         get-typst-attr(blk, "items", default: ()),
         heading-font: heading-font,
+        heading-fill: box-title-fill,
       )
       maybe-place-bottom(blk, g-box, can-float)
     } else if blk.type == "publications" {
@@ -2083,6 +2102,7 @@
         get-typst-attr(blk, "title", default: "Weitere Publikationen"),
         get-typst-attr(blk, "items", default: ()),
         heading-font: heading-font,
+        heading-fill: box-title-fill,
       )
       maybe-place-bottom(blk, pub-box, can-float)
     }
@@ -2110,6 +2130,7 @@
   heading-font: none,
   h1-fill: none,
   h2-fill: none,
+  box-title-fill: none,
   first-page-bottom-reserve: 0pt,
 ) = context {
   let start-pos = here().position()
@@ -2134,6 +2155,7 @@
       heading-font: heading-font,
       h1-fill: h1-fill,
       h2-fill: h2-fill,
+      box-title-fill: box-title-fill,
     )
 
     let has-full-float = items.any(it => is-full-layout-block(it))
@@ -2272,6 +2294,7 @@
   heading-font: none,
   h1-fill: none,
   h2-fill: none,
+  box-title-fill: none,
   first-page-bottom-reserve: 0pt,
 ) = context {
   let start-pos = here().position()
@@ -2298,6 +2321,7 @@
       heading-font: heading-font,
       h1-fill: h1-fill,
       h2-fill: h2-fill,
+      box-title-fill: box-title-fill,
       first-page-bottom-reserve: first-page-bottom-reserve,
     )
   } else {
@@ -2398,6 +2422,7 @@
           heading-font: heading-font,
           h1-fill: h1-fill,
           h2-fill: h2-fill,
+          box-title-fill: box-title-fill,
           first-page-bottom-reserve: first-page-bottom-reserve,
         )
       }
@@ -2414,6 +2439,7 @@
         heading-font: heading-font,
         h1-fill: h1-fill,
         h2-fill: h2-fill,
+        box-title-fill: box-title-fill,
       )
       if overflow-idx + 1 < items.len() {
         render-col-run-smart(
@@ -2434,6 +2460,7 @@
           heading-font: heading-font,
           h1-fill: h1-fill,
           h2-fill: h2-fill,
+          box-title-fill: box-title-fill,
           first-page-bottom-reserve: first-page-bottom-reserve,
         )
       }
@@ -2457,6 +2484,7 @@
   heading-font: none,
   h1-fill: none,
   h2-fill: none,
+  box-title-fill: none,
   first-page-bottom-reserve: 0pt,
 ) = context {
   let bounds = (width: page-content-w)
@@ -2535,6 +2563,7 @@
           heading-font: heading-font,
           h1-fill: h1-fill,
           h2-fill: h2-fill,
+          box-title-fill: box-title-fill,
         )
       } else {
         render-col-run-smart(
@@ -2555,6 +2584,7 @@
           heading-font: heading-font,
           h1-fill: h1-fill,
           h2-fill: h2-fill,
+          box-title-fill: box-title-fill,
           first-page-bottom-reserve: first-page-bottom-reserve,
         )
       }
@@ -2953,6 +2983,7 @@
   heading-font: none,
   h1-fill: none,
   h2-fill: none,
+  box-title-fill: none,
 ) = {
   for blk in blocks {
     if blk.type == "colbreak" {
@@ -2972,6 +3003,7 @@
         heading-font: heading-font,
         h1-fill: h1-fill,
         h2-fill: h2-fill,
+        box-title-fill: box-title-fill,
       )
     }
   }
