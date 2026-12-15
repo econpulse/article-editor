@@ -34,6 +34,25 @@ def _build_pilatus_club_sample() -> ArticleDocument:
                 "text": "Höhepunkte des Jahres",
             },
             {
+                "id": "blk_h3",
+                "type": "heading",
+                "level": 3,
+                "text": "Detailprogramm",
+            },
+            {
+                "id": "blk_table",
+                "type": "table",
+                "title": "Termine im Überblick",
+                "subtitle": "Stand Juni 2026",
+                "columns": [
+                    {"field": "monat", "title": "Monat", "align": "left"},
+                    {"field": "anlass", "title": "Anlass", "align": "left"},
+                ],
+                "rows": [
+                    {"monat": "September", "anlass": "Herbstgespräch"},
+                ],
+            },
+            {
                 "id": "blk_p1",
                 "type": "richtext",
                 "html": (
@@ -71,9 +90,16 @@ def test_pilatus_club_html_render():
     html_lower = html.lower()
     assert "#2f0823" in html_lower
     assert "#6a5646" in html_lower
-    assert "yoga serif" in html_lower
+    assert "yoga for lukb light" in html_lower
+    assert "yoga serif" not in html_lower
+    assert ".blk-box-title" in html_lower
     assert "pilatus-page-relief" in html_lower
     assert "Veranstaltungsprogramm 2026" in html
+
+    other_doc = _build_pilatus_club_sample()
+    other_doc.template_id = "investment_focus"
+    other_html = render_web_html(other_doc).lower()
+    assert "yoga for lukb" not in other_html
 
 
 def test_pilatus_club_typst_pdf_and_svg():

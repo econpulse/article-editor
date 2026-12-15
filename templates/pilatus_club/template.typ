@@ -1,6 +1,6 @@
 // ============================================================================
 // LUKB Pilatus Club — Exklusives zweispaltiges Publikations-Template (Typst 0.15+)
-// Headlines: Yoga Serif (eigenständiger, exklusiver Club-Charakter)
+// Headlines: Yoga for LUKB Light (eigenständiger, exklusiver Club-Charakter)
 // Spitzmarken & Fliesstext: Yoga Sans for LUKB (Verwandtschaft zur LUKB)
 // Farbpalette: Berry 900 (#2F0823), Berry 700 (#590E40), Berry 500 (#7D1B54),
 //              Gold (#6A5646), Black (#000000), Anthrazit (#4D4D4D)
@@ -46,13 +46,13 @@
   footer: render-page-footer(meta, page-font-size: 9.5pt)
 )
 
-// Seite 1: Exklusiver Pilatus-Club Hero-Banner (Berry 900 + Pilatus-Relief + Yoga Serif)
+// Seite 1: Exklusiver Pilatus-Club Hero-Banner (Berry 900 + Pilatus-Relief + Yoga for LUKB Light)
 #render-pilatus-header(meta)
 
 // Schutz-Zone auf Seite 1: hält Mengentext, Grafiken und Boxen oberhalb des Pilatus-Reliefs
 #place(bottom, scope: "parent", float: true, clearance: 6pt, block(width: 100%, height: 5.0cm)[])
 
-// Zweispaltiger Hauptteil mit Yoga Serif Headlines, Gold-/Berry-Akzenten & O(N)-Spaltenausgleich
+// Zweispaltiger Hauptteil mit Yoga for LUKB Light Headlines, Gold-/Berry-Akzenten & O(N)-Spaltenausgleich
 #render-two-column-body(
   blocks,
   gutter: 16pt,
