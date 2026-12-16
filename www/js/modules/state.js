@@ -1850,16 +1850,28 @@
     layoutLbl.className = "field-label";
     layoutLbl.textContent = "Satz-Breite im PDF";
 
+    const tplId = (state.article && state.article.template_id) || "";
+    const isTufte = tplId === "investment_tufte" || tplId === "investment_tufte_links";
+    const isTableInTufte = isTufte && blk && blk.type === "table";
+    const layoutOptions = isTableInTufte
+      ? [
+          { val: "column", label: "Randspalte / Marginalie (56 mm)" },
+          { val: "main", label: "1-spaltig im Textfluss (Hauptspalte)" },
+          { val: "full", label: "2-spaltig (Seitenbreite)" },
+        ]
+      : [
+          { val: "column", label: "1-spaltig (Spaltenbreite)" },
+          { val: "full", label: "2-spaltig (Seitenbreite)" },
+        ];
+    const currentLayout = (!isTableInTufte && blk.layout === "main") ? "column" : (blk.layout || "column");
+
     const layoutSel = document.createElement("select");
     layoutSel.className = "cms-select";
-    [
-      { val: "column", label: "1-spaltig (Spaltenbreite)" },
-      { val: "full", label: "2-spaltig (Seitenbreite)" },
-    ].forEach(function (o) {
+    layoutOptions.forEach(function (o) {
       const opt = document.createElement("option");
       opt.value = o.val;
       opt.textContent = o.label;
-      if ((blk.layout || "column") === o.val) opt.selected = true;
+      if (currentLayout === o.val) opt.selected = true;
       layoutSel.appendChild(opt);
     });
 

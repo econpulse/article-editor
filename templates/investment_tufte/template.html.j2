@@ -32,13 +32,14 @@
     .blk-richtext,
     .blk-callout,
     .blk-richtext-textbox:not(.blk-full-span),
-    .blk-quote:not(.blk-full-span) {
+    .blk-quote:not(.blk-full-span),
+    .blk-table-wrap.blk-main-span {
       width: calc(64.5% - 20px);
     }
 
     /* Einspaltige Grafiken und Tabellen im Randbereich (rechts, gestapelt ohne Textlücken) */
     .blk-figure:not(.blk-full-span),
-    .blk-table-wrap:not(.blk-full-span),
+    .blk-table-wrap:not(.blk-full-span):not(.blk-main-span),
     .blk-kpi-cards:not(.blk-full-span) {
       float: right;
       clear: right;
@@ -52,30 +53,30 @@
     }
 
     .blk-figure:not(.blk-full-span) .blk-box-title,
-    .blk-table-wrap:not(.blk-full-span) .blk-box-title {
+    .blk-table-wrap:not(.blk-full-span):not(.blk-main-span) .blk-box-title {
       font-size: 0.88rem;
       margin-bottom: 4px;
     }
 
     .blk-figure:not(.blk-full-span) .blk-box-subtitle,
-    .blk-table-wrap:not(.blk-full-span) .blk-box-subtitle {
+    .blk-table-wrap:not(.blk-full-span):not(.blk-main-span) .blk-box-subtitle {
       font-size: 0.76rem;
       margin-bottom: 6px;
     }
 
-    .blk-table-wrap:not(.blk-full-span) .lukb-data-table th,
-    .blk-table-wrap:not(.blk-full-span) .lukb-data-table td {
+    .blk-table-wrap:not(.blk-full-span):not(.blk-main-span) .lukb-data-table th,
+    .blk-table-wrap:not(.blk-full-span):not(.blk-main-span) .lukb-data-table td {
       padding: 4px 6px;
       font-size: 0.76rem;
     }
 
-    .blk-table-wrap:not(.blk-full-span) .lukb-data-table.table-font-sm-1 th,
-    .blk-table-wrap:not(.blk-full-span) .lukb-data-table.table-font-sm-1 td {
+    .blk-table-wrap:not(.blk-full-span):not(.blk-main-span) .lukb-data-table.table-font-sm-1 th,
+    .blk-table-wrap:not(.blk-full-span):not(.blk-main-span) .lukb-data-table.table-font-sm-1 td {
       font-size: 0.69rem;
     }
 
-    .blk-table-wrap:not(.blk-full-span) .lukb-data-table.table-font-sm-2 th,
-    .blk-table-wrap:not(.blk-full-span) .lukb-data-table.table-font-sm-2 td {
+    .blk-table-wrap:not(.blk-full-span):not(.blk-main-span) .lukb-data-table.table-font-sm-2 th,
+    .blk-table-wrap:not(.blk-full-span):not(.blk-main-span) .lukb-data-table.table-font-sm-2 td {
       font-size: 0.62rem;
     }
 
@@ -163,7 +164,8 @@
         font-size: 1.65rem;
       }
       .blk-figure:not(.blk-full-span),
-      .blk-table-wrap:not(.blk-full-span),
+      .blk-table-wrap:not(.blk-full-span):not(.blk-main-span),
+      .blk-table-wrap.blk-main-span,
       .blk-kpi-cards:not(.blk-full-span),
       .blk-full-span,
       .blk-h1, .blk-h2, .blk-h3, .blk-richtext, .blk-callout, .blk-richtext-textbox, .blk-quote {
@@ -182,7 +184,7 @@
       {% set visual_children = [] %}
       {% set text_children = [] %}
       {% for child in blk.children %}
-        {% if child.type in ["figure", "db_chart", "custom_chart", "table", "kpi_cards"] %}
+        {% if child.type in ["figure", "db_chart", "custom_chart", "table", "kpi_cards"] and not (child.type == "table" and child.layout == "main") %}
           {% set _ = visual_children.append(child) %}
         {% else %}
           {% set _ = text_children.append(child) %}

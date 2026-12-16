@@ -692,6 +692,10 @@ class TableCellBinding(BaseModel):
 class TableBlock(MarginAnchorBlockBase):
     id: str = Field(default_factory=_new_block_id)
     type: Literal["table"] = "table"
+    layout: Literal["column", "main", "full"] = Field(
+        default="column",
+        description="Spaltenbreite / Randspalte ('column'), Hauptspalte im Textfluss ('main', nur Tufte) oder gesamte Seitenbreite ('full')",
+    )
     title: str = Field(default="", description="Tabellen-Titel")
     subtitle: str = Field(default="", description="Tabellen-Untertitel")
     source: str = Field(default="Quelle: Luzerner Kantonalbank, LSEG", description="Tabellen-Quelle / Fussnote")

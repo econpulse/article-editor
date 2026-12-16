@@ -1235,7 +1235,7 @@
 
     {% elif blk.type == "table" %}
       {% set tbl_design = blk.table_design if blk.table_design is defined and blk.table_design in ('standard', 'white') else 'lukb_design' %}
-      <div class="blk-table-wrap{% if tbl_design == 'white' %} table-design-white{% endif %} {% if blk.layout == 'full' and not in_box %}blk-full-span{% endif %}">
+      <div class="blk-table-wrap{% if tbl_design == 'white' %} table-design-white{% endif %} {% if blk.layout == 'full' and not in_box %}blk-full-span{% elif blk.layout == 'main' %}blk-main-span{% endif %}">
         {% if blk.title %}
           <div class="blk-box-title">{{ blk.title }}</div>
         {% endif %}
