@@ -2697,6 +2697,7 @@
           ]
         ]
       } else {
+        let is-full-box = blk.children.any(c => (c.type in ("figure", "map", "db_chart", "custom_chart", "table", "media_text", "kpi_cards", "grid_group")) and not (c.type == "table" and c.at("layout", default: "column") == "main"))
         let child-runs = build-tufte-runs(blk.children)
         let is-left-margin = (margin-side == "left")
         render-textbox-container(above: 1.25em, below: 1.25em)[
@@ -2708,14 +2709,20 @@
             } else {
               let has-marginals = run.items.any(it => (it.type in ("figure", "map", "db_chart", "custom_chart", "table", "kpi_cards")) and (it.at("layout", default: "column") == "column"))
               if not has-marginals {
-                let left-offset = if is-left-margin { tufte-margin-w + tufte-gutter } else { 0pt }
-                pad(left: left-offset)[
-                  #block(width: tufte-main-w - 10pt)[
-                    #for child in run.items [
-                      #render-tufte-single-block(child, is-margin: false, build-rows-fn: build-rows-fn, margin-side: margin-side, in-box: true)
+                if is-full-box {
+                  let left-offset = if is-left-margin { tufte-margin-w + tufte-gutter } else { 0pt }
+                  pad(left: left-offset)[
+                    #block(width: tufte-main-w - 20pt)[
+                      #for child in run.items [
+                        #render-tufte-single-block(child, is-margin: false, build-rows-fn: build-rows-fn, margin-side: margin-side, in-box: true)
+                      ]
                     ]
                   ]
-                ]
+                } else {
+                  for child in run.items {
+                    render-tufte-single-block(child, is-margin: false, build-rows-fn: build-rows-fn, margin-side: margin-side, in-box: true)
+                  }
+                }
               } else {
                 let box-rows = build-rows-fn(run.items, main-w: tufte-main-w - 10pt, margin-w: tufte-margin-w - 10pt)
                 let box-gutters = compute-tufte-row-gutters(box-rows)
