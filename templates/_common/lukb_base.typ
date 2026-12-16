@@ -2651,7 +2651,7 @@
   return runs
 }
 
-#let render-tufte-single-block(blk, is-margin: false, build-rows-fn: none, margin-side: "right") = {
+#let render-tufte-single-block(blk, is-margin: false, build-rows-fn: none, margin-side: "right", in-box: false) = {
   if blk.type == "colbreak" {
     // Wird auf Run-Ebene als Seitenumbruch behandelt
   } else {
@@ -2679,7 +2679,12 @@
     } else if blk.type in ("figure", "map", "db_chart", "custom_chart") {
       render-figure-box(blk, is-margin: is-margin, allow-float: false)
     } else if blk.type == "table" {
-      render-table-box(blk, is-margin: is-margin, allow-float: false, style-variant: "tufte")
+      let bcopy = blk
+      if in-box {
+        bcopy.insert("_in_box", true)
+        bcopy.insert("_in_textbox", true)
+      }
+      render-table-box(bcopy, is-margin: is-margin, allow-float: false, style-variant: "tufte")
     } else if blk.type == "media_text" {
       render-media-text-box(blk, is-margin: is-margin, allow-float: false)
     } else if blk.type == "kpi_cards" {
@@ -2688,66 +2693,62 @@
       if is-margin or build-rows-fn == none {
         render-textbox-container(above: 1.25em, below: 1.25em)[
           #for child in blk.children [
-            #render-tufte-single-block(child, is-margin: is-margin, build-rows-fn: build-rows-fn, margin-side: margin-side)
+            #render-tufte-single-block(child, is-margin: is-margin, build-rows-fn: build-rows-fn, margin-side: margin-side, in-box: true)
           ]
         ]
       } else {
         let child-runs = build-tufte-runs(blk.children)
         let is-left-margin = (margin-side == "left")
-        for run in child-runs {
-          if run.kind == "break" {
-            pagebreak(weak: true)
-          } else if run.kind == "full" {
-            render-textbox-container(above: 1.25em, below: 1.25em)[
-              #render-tufte-single-block(run.item, is-margin: false, build-rows-fn: build-rows-fn, margin-side: margin-side)
-            ]
-          } else {
-            let has-marginals = run.items.any(it => (it.type in ("figure", "map", "db_chart", "custom_chart", "table", "kpi_cards")) and (it.at("layout", default: "column") == "column"))
-            if not has-marginals {
-              let left-offset = if is-left-margin { tufte-margin-w + tufte-gutter } else { 0pt }
-              pad(left: left-offset)[
-                #block(width: tufte-main-w, above: 1.25em, below: 1.25em)[
-                  #render-textbox-container(above: 0pt, below: 0pt)[
+        render-textbox-container(above: 1.25em, below: 1.25em)[
+          #for run in child-runs {
+            if run.kind == "break" {
+              pagebreak(weak: true)
+            } else if run.kind == "full" {
+              render-tufte-single-block(run.item, is-margin: false, build-rows-fn: build-rows-fn, margin-side: margin-side, in-box: true)
+            } else {
+              let has-marginals = run.items.any(it => (it.type in ("figure", "map", "db_chart", "custom_chart", "table", "kpi_cards")) and (it.at("layout", default: "column") == "column"))
+              if not has-marginals {
+                let left-offset = if is-left-margin { tufte-margin-w + tufte-gutter } else { 0pt }
+                pad(left: left-offset)[
+                  #block(width: tufte-main-w - 10pt)[
                     #for child in run.items [
-                      #render-tufte-single-block(child, is-margin: false, build-rows-fn: build-rows-fn, margin-side: margin-side)
+                      #render-tufte-single-block(child, is-margin: false, build-rows-fn: build-rows-fn, margin-side: margin-side, in-box: true)
                     ]
                   ]
                 ]
-              ]
-            } else {
-              render-textbox-container(above: 1.25em, below: 1.25em)[
-                #let box-rows = build-rows-fn(run.items, main-w: tufte-main-w - 10pt, margin-w: tufte-margin-w - 10pt)
-                #let box-gutters = compute-tufte-row-gutters(box-rows)
-                #grid(
+              } else {
+                let box-rows = build-rows-fn(run.items, main-w: tufte-main-w - 10pt, margin-w: tufte-margin-w - 10pt)
+                let box-gutters = compute-tufte-row-gutters(box-rows)
+                grid(
                   columns: if is-left-margin { (tufte-margin-w, 1fr) } else { (1fr, tufte-margin-w) },
                   column-gutter: tufte-gutter,
                   row-gutter: box-gutters,
                   ..box-rows.map(r => {
                     let main-cell = [
                       #for l-it in r.left [
-                        #render-tufte-single-block(l-it, is-margin: false, build-rows-fn: build-rows-fn, margin-side: margin-side)
+                        #render-tufte-single-block(l-it, is-margin: false, build-rows-fn: build-rows-fn, margin-side: margin-side, in-box: true)
                       ]
                     ]
                     let margin-cell = [
                       #if r.right.len() > 0 [
                         #stack(
                           spacing: 8pt,
-                          ..r.right.map(r-it => render-tufte-single-block(r-it, is-margin: true, build-rows-fn: build-rows-fn, margin-side: margin-side))
+                          ..r.right.map(r-it => render-tufte-single-block(r-it, is-margin: true, build-rows-fn: build-rows-fn, margin-side: margin-side, in-box: true))
                         )
                       ]
                     ]
                     if is-left-margin { (margin-cell, main-cell) } else { (main-cell, margin-cell) }
                   }).flatten()
                 )
-              ]
+              }
             }
           }
-        }
+        ]
       }
     } else if blk.type == "grid_group" {
       render-grid-group(
         blk,
-        in-box: false,
+        in-box: in-box,
         inline-full: true,
         is-margin: is-margin,
         allow-float: false,
@@ -2755,6 +2756,7 @@
           child,
           is-margin: cell-compact,
           build-rows-fn: none,
+          in-box: in-box,
         ),
       )
     } else if blk.type == "spacer" {
