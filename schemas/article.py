@@ -705,9 +705,9 @@ class TableBlock(MarginAnchorBlockBase):
         default="lukb_design",
         description="Tabellen-Design (standard = LUKB Navy, lukb_design = LUKB Design gemäss CD, white = Weiss)",
     )
-    font_size_step: Literal[0, -1, -2] = Field(
+    font_size_step: Literal[1, 0, -1, -2] = Field(
         default=0,
-        description="Relative Schriftgrösse für Kopfzeile & Body (0 = Standard, -1 = 1 Stufe kleiner, -2 = 2 Stufen kleiner)",
+        description="Relative Schriftgrösse für Kopfzeile & Body (1 = Wie Absatztext, 0 = Standard, -1 = 1 Stufe kleiner, -2 = 2 Stufen kleiner)",
     )
     row_spacing_step: Literal[0, -1, -2] = Field(
         default=0,
@@ -868,9 +868,22 @@ class TableBlock(MarginAnchorBlockBase):
             return "white"
         return "lukb_design"
 
-    @field_validator("font_size_step", "row_spacing_step", mode="before")
+    @field_validator("font_size_step", mode="before")
     @classmethod
     def validate_font_size_step(cls, v: Any) -> int:
+        f = _safe_finite_float(v, default=0.0)
+        step = int(f if f is not None else 0.0)
+        if step >= 1:
+            return 1
+        if step == 0:
+            return 0
+        if step <= -2:
+            return -2
+        return -1
+
+    @field_validator("row_spacing_step", mode="before")
+    @classmethod
+    def validate_row_spacing_step(cls, v: Any) -> int:
         f = _safe_finite_float(v, default=0.0)
         step = int(f if f is not None else 0.0)
         if step >= 0:

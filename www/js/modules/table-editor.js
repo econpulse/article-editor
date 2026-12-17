@@ -734,6 +734,7 @@
     fontSizeSelect.style.fontSize = "12px";
     fontSizeSelect.title = "Schriftgrösse für Kopfzeile und Tabellen-Body relativ zur Standardgrösse";
     [
+      { value: "1", label: "Wie Absatztext" },
       { value: "0", label: "Standard" },
       { value: "-1", label: "-1 (Kleiner)" },
       { value: "-2", label: "-2 (Sehr klein)" },
@@ -743,12 +744,12 @@
       o.textContent = opt.label;
       fontSizeSelect.appendChild(o);
     });
-    const curFontStep = (blk.font_size_step === -1 || blk.font_size_step === -2) ? blk.font_size_step : 0;
+    const curFontStep = (blk.font_size_step === 1 || blk.font_size_step === -1 || blk.font_size_step === -2) ? blk.font_size_step : 0;
     blk.font_size_step = curFontStep;
     fontSizeSelect.value = String(curFontStep);
     fontSizeSelect.addEventListener("change", function () {
       const parsed = parseInt(fontSizeSelect.value, 10);
-      blk.font_size_step = (parsed === -1 || parsed === -2) ? parsed : 0;
+      blk.font_size_step = (parsed === 1 || parsed === -1 || parsed === -2) ? parsed : 0;
       markDirty();
     });
     fontSizeWrap.appendChild(fontSizeSelect);

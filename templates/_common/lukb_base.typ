@@ -878,12 +878,20 @@
 
   let is-factsheet = (style-variant == "factsheet")
   let raw-font-step = int(blk.at("font_size_step", default: 0))
-  let font-step = if raw-font-step <= -2 { -2 } else if raw-font-step >= 0 { 0 } else { -1 }
+  let font-step = if raw-font-step >= 1 { 1 } else if raw-font-step <= -2 { -2 } else if raw-font-step <= -1 { -1 } else { 0 }
   let font-delta-pt = font-step * 0.7
   let title-sz = if is-factsheet { 8.5pt } else if is-margin { 8.8pt } else { 10pt }
   let sub-sz = if is-factsheet { 7.2pt } else if is-margin { 7.6pt } else { 8.3pt }
-  let hdr-sz = calc.max(5.0, (if is-factsheet { 7.2 } else if is-margin { 7.4 } else { 8.2 }) + font-delta-pt) * 1pt
-  let cell-sz = calc.max(5.0, (if is-factsheet { 7.0 } else if is-margin { 7.4 } else { 8.3 }) + font-delta-pt) * 1pt
+  let hdr-sz = if font-step == 1 {
+    if is-margin { 8.6pt } else { 10pt }
+  } else {
+    calc.max(5.0, (if is-factsheet { 7.2 } else if is-margin { 7.4 } else { 8.2 }) + font-delta-pt) * 1pt
+  }
+  let cell-sz = if font-step == 1 {
+    if is-margin { 8.6pt } else { 10pt }
+  } else {
+    calc.max(5.0, (if is-factsheet { 7.0 } else if is-margin { 7.4 } else { 8.3 }) + font-delta-pt) * 1pt
+  }
   let pad-x = if is-factsheet { 3pt } else if is-margin { 3.5pt } else { 6pt }
   let raw-row-step = int(blk.at("row_spacing_step", default: 0))
   let row-step = if raw-row-step <= -2 { -2 } else if raw-row-step >= 0 { 0 } else { -1 }

@@ -606,10 +606,10 @@ def render_docx_bytes(doc_model: ArticleDocument) -> bytes:
             show_header = blk.get("show_header", True)
             raw_font_step = blk.get("font_size_step", 0)
             try:
-                font_step = max(-2, min(0, int(raw_font_step or 0)))
+                font_step = max(-2, min(1, int(raw_font_step or 0)))
             except (TypeError, ValueError):
                 font_step = 0
-            table_font_pt = max(5.0, 8.5 + font_step * 0.7)
+            table_font_pt = 10.0 if font_step == 1 else max(5.0, 8.5 + font_step * 0.7)
             raw_row_step = blk.get("row_spacing_step", 0)
             try:
                 row_step = max(-2, min(0, int(raw_row_step or 0)))
