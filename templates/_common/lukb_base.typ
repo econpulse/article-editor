@@ -771,6 +771,8 @@
 
 #let render-figure-box(blk, is-margin: false, allow-float: true, heading-font: none, heading-fill: none) = {
   let is-floating = allow-float and (not is-margin) and (blk.at("layout", default: "column") == "full") and (not blk.at("_inline_full", default: false))
+  let white-in-box = blk.at("_in_textbox", default: false)
+  let eff-heading-fill = if white-in-box { lukb-navy } else { heading-fill }
   let title-sz = if is-margin { 8.8pt } else { 10pt }
   let sub-sz = if is-margin { 7.6pt } else { 8.3pt }
   let img-path = resolve-asset-path(blk.at("resolved_image", default: ""))
@@ -780,8 +782,13 @@
   let fig-box = block(
     width: 100%,
     breakable: false,
+    fill: if white-in-box { white } else { none },
     stroke: (top: 0.75pt + lukb-navy),
-    inset: (top: if is-margin { 6pt } else { 7pt }, bottom: if is-margin { 5pt } else { 6pt }),
+    inset: if white-in-box {
+      (x: if is-margin { 6pt } else { 8pt }, top: if is-margin { 6pt } else { 7pt }, bottom: if is-margin { 5pt } else { 6pt })
+    } else {
+      (top: if is-margin { 6pt } else { 7pt }, bottom: if is-margin { 5pt } else { 6pt })
+    },
     above: if is-floating { 0pt } else if is-margin { 0.4em } else { 2.0em },
     below: if is-floating { 0pt } else if is-margin { 0.6em } else { 2.0em }
   )[
@@ -795,7 +802,7 @@
       sub-below: if is-margin { 5pt } else { 6pt },
       sticky-blocks: true,
       heading-font: heading-font,
-      heading-fill: heading-fill,
+      heading-fill: eff-heading-fill,
     )
     #if img-path != "" [
       #if scale-mode == "original" [
@@ -1927,8 +1934,12 @@
       let bcopy = blk
       if in-box {
         bcopy.insert("layout", "column")
+        bcopy.insert("_in_box", true)
       } else if inline-full {
         bcopy.insert("_inline_full", true)
+      }
+      if in-textbox {
+        bcopy.insert("_in_textbox", true)
       }
       render-figure-box(bcopy, is-margin: is-margin, allow-float: allow-float, heading-font: heading-font, heading-fill: box-title-fill)
     } else if blk.type == "table" {
@@ -2677,7 +2688,12 @@
     } else if blk.type == "callout" {
       render-callout(blk.title, blk.typst_markup, accent-color: lukb-cyan, title-size: 9.5pt, body-size: 8.8pt)
     } else if blk.type in ("figure", "map", "db_chart", "custom_chart") {
-      render-figure-box(blk, is-margin: is-margin, allow-float: false)
+      let bcopy = blk
+      if in-box {
+        bcopy.insert("_in_box", true)
+        bcopy.insert("_in_textbox", true)
+      }
+      render-figure-box(bcopy, is-margin: is-margin, allow-float: false)
     } else if blk.type == "table" {
       let bcopy = blk
       if in-box {
