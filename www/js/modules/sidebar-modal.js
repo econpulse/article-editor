@@ -902,6 +902,13 @@
   // Metadaten-Formular, Autoren & Tags
   // ==========================================================================
 
+  function autoResizeTitleTextarea() {
+    const el = document.getElementById("meta-title");
+    if (!el) return;
+    el.style.height = "auto";
+    el.style.height = el.scrollHeight + "px";
+  }
+
   function renderMetadataForm() {
     if (!state.article) return;
     const meta = state.article.metadata || {};
@@ -919,6 +926,7 @@
     setVal("meta-header-series", meta.header_series || "Investment Office News");
     setVal("meta-pub-date", meta.publication_date || "");
     setVal("meta-title", meta.title || "");
+    autoResizeTitleTextarea();
     setVal("meta-subtitle", meta.subtitle || "");
     setVal("meta-lead", meta.lead || "");
     setVal("meta-disclaimer", meta.disclaimer || "");
@@ -1052,6 +1060,11 @@
     bindField("meta-header-series", (v) => (state.article.metadata.header_series = v));
     bindField("meta-pub-date", (v) => (state.article.metadata.publication_date = v));
     bindField("meta-title", (v) => (state.article.metadata.title = v));
+    const metaTitleEl = document.getElementById("meta-title");
+    if (metaTitleEl) {
+      metaTitleEl.addEventListener("input", autoResizeTitleTextarea);
+      autoResizeTitleTextarea();
+    }
     bindField("meta-subtitle", (v) => (state.article.metadata.subtitle = v));
     bindField("meta-lead", (v) => (state.article.metadata.lead = v));
     bindField("meta-disclaimer", (v) => (state.article.metadata.disclaimer = v));

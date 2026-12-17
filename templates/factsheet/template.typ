@@ -12,7 +12,7 @@
 #let blocks = payload.blocks
 
 #set document(
-  title: meta.title,
+  title: single-line-title(meta.title),
   author: if meta.authors.len() > 0 { meta.authors.map(a => a.name) } else { ("LUKB Expert Fondsleitung AG",) }
 )
 
@@ -114,7 +114,7 @@
       align: (left + bottom, right + bottom),
       [
         #cms-link-meta("meta-title")[
-          #text(font: font-heading, weight: "medium", size: title-size, fill: title-color, tracking: -0.015em)[#title-text]
+          #text(font: font-heading, weight: "medium", size: title-size, fill: title-color, tracking: -0.015em)[#render-title-with-breaks(title-text)]
         ]
         #if subtitle-text != "" [
           #v(2pt)

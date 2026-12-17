@@ -13,7 +13,7 @@
 #let blocks = payload.blocks
 
 #set document(
-  title: meta.title,
+  title: single-line-title(meta.title),
   author: if meta.authors.len() > 0 { meta.authors.map(a => a.name) } else { ("LUKB Pilatus Club",) }
 )
 

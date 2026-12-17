@@ -680,8 +680,12 @@ h1, h2, h3, h4, h5, h6, strong, b, label, .font-medium {
   font-family: var(--font-heading) !important;
   font-weight: 500 !important;
   font-size: 19px !important;
+  line-height: 1.3 !important;
   color: var(--lukb-navy) !important;
   padding: 9px 12px !important;
+  min-height: 0 !important;
+  resize: vertical;
+  overflow-y: hidden;
 }
 
 /* Authors List inside Metadata Card */

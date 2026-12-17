@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>{% block page_title %}{{ article.metadata.title }} — LUKB Investment Office{% endblock %}</title>
+  <title>{% block page_title %}{{ article.metadata.title | replace('\r\n', ' ') | replace('\n', ' ') }} — LUKB Investment Office{% endblock %}</title>
   <style>
     :root {
       --lukb-navy: #002855;
@@ -123,6 +123,7 @@
       margin: 0 0 1.5em 0;
       text-align: left;
       hyphens: none;
+      white-space: pre-line;
     }
 
     .lukb-lead {

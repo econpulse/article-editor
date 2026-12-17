@@ -33,6 +33,9 @@
 // Schriftfamilien gemäss LUKB Corporate Design Vorgabe
 #let font-body = ("Yoga Sans for LUKB Light", "Yoga Sans for LUKB", "Calibri Light", "Calibri", "Arial")
 #let font-heading = ("Yoga Sans for LUKB Medium", "Yoga Sans for LUKB", "Calibri", "Arial")
+
+#let single-line-title(t) = str(t).replace("\r\n", " ").replace("\n", " ").replace("\r", " ")
+#let render-title-with-breaks(t) = str(t).replace("\r\n", "\n").replace("\r", "\n").split("\n").map(line => [#line]).join(linebreak())
 #let font-bold = ("Yoga Sans for LUKB Bold", "Yoga Sans for LUKB", "Calibri", "Arial")
 #let font-serif = ("Yoga for LUKB Light", "Yoga for LUKB", "Georgia", "Cambria", "Times New Roman")
 
@@ -288,7 +291,7 @@
         #set text(hyphenate: false)
         #cms-link-meta("meta-title")[
           // NOTIZ (vorherige Farbe): fill: lukb-navy (#002855)
-          #text(font: font-heading, weight: "medium", size: 22pt, fill: lukb-blue-600, tracking: -0.015em)[#meta.title]
+          #text(font: font-heading, weight: "medium", size: 22pt, fill: lukb-blue-600, tracking: -0.015em)[#render-title-with-breaks(meta.title)]
         ]
       ]
     ]
@@ -378,7 +381,7 @@
       #set text(hyphenate: false)
       #cms-link-meta("meta-title")[
         // NOTIZ (vorherige Farbe): fill: white (#FFFFFF) / lukb-blue-600
-        #text(font: font-heading, weight: "medium", size: 20.5pt, fill: lukb-blue-300, tracking: -0.015em)[#meta.title]
+        #text(font: font-heading, weight: "medium", size: 20.5pt, fill: lukb-blue-300, tracking: -0.015em)[#render-title-with-breaks(meta.title)]
       ]
     ]
   ]
@@ -555,7 +558,7 @@
             #set par(justify: false, leading: 0.35em)
             #set text(hyphenate: false)
             #cms-link-meta("meta-title")[
-              #text(font: font-serif, weight: "light", size: title-sz, fill: white)[#meta.title]
+              #text(font: font-serif, weight: "light", size: title-sz, fill: white)[#render-title-with-breaks(meta.title)]
             ]
           ]
         ]
@@ -2987,7 +2990,7 @@
   let blocks = payload.blocks
 
   set document(
-    title: meta.title,
+    title: single-line-title(meta.title),
     author: if meta.authors.len() > 0 { meta.authors.map(a => a.name) } else { ("LUKB Investment Office",) }
   )
 

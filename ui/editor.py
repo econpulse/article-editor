@@ -189,10 +189,10 @@ def document_metadata_card_ui(templates_list: list[dict[str, Any]]) -> ui.Tag:
         # Zeile 4: Gesamttitel
         ui.div(
             ui.tags.label("Gesamttitel der Publikation (Yoga Sans Medium)", class_="field-label", **{"for": "meta-title"}),
-            ui.tags.input(
+            ui.tags.textarea(
                 id="meta-title",
-                type="text",
-                class_="cms-input input-title-large",
+                rows="1",
+                class_="cms-textarea input-title-large",
                 placeholder="Gesamttitel eingeben …",
             ),
             class_="field-group",

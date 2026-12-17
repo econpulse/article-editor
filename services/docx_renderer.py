@@ -375,10 +375,14 @@ def render_docx_bytes(doc_model: ArticleDocument) -> bytes:
     title_p.paragraph_format.space_before = Pt(4)
     title_p.paragraph_format.space_after = Pt(2)
     title_p.alignment = WD_ALIGN_PARAGRAPH.LEFT
-    r_t = title_p.add_run(meta.title or "Publikation")
-    r_t.bold = True
-    r_t.font.size = Pt(22)
-    r_t.font.color.rgb = RGBColor(0x00, 0x28, 0x55)
+    title_lines = (meta.title or "Publikation").replace("\r\n", "\n").split("\n")
+    for idx, line in enumerate(title_lines):
+        if idx > 0:
+            title_p.add_run().add_break()
+        r_t = title_p.add_run(line)
+        r_t.bold = True
+        r_t.font.size = Pt(22)
+        r_t.font.color.rgb = RGBColor(0x00, 0x28, 0x55)
 
     if meta.subtitle:
         sub_p = doc.add_paragraph()
