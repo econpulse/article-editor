@@ -995,9 +995,9 @@
             if y == 0 { none } else { 0.45pt + box-line-col }
           },
           bottom: if show-header {
-            if y == 0 or y == main-rows-count { 0.7pt + lukb-text } else { 0.45pt + box-line-col }
+            if y == 0 or (not split-last-row-for-source and y == main-rows-count) { 0.7pt + lukb-text } else { 0.45pt + box-line-col }
           } else {
-            if main-rows-count > 0 and y == main-rows-count - 1 { 0.7pt + lukb-text } else { 0.45pt + box-line-col }
+            if not split-last-row-for-source and main-rows-count > 0 and y == main-rows-count - 1 { 0.7pt + lukb-text } else { 0.45pt + box-line-col }
           },
           left: none,
           right: none,
@@ -1010,9 +1010,9 @@
             if y == 0 { 0.8pt + lukb-navy } else { 0.4pt + box-line-col }
           },
           bottom: if show-header {
-            if y == main-rows-count { 0.8pt + lukb-navy } else if is-tufte-style { none } else { 0.4pt + box-line-col }
+            if not split-last-row-for-source and y == main-rows-count { 0.8pt + lukb-navy } else if is-tufte-style { none } else { 0.4pt + box-line-col }
           } else {
-            if main-rows-count > 0 and y == main-rows-count - 1 { 0.8pt + lukb-navy } else if is-tufte-style { none } else { 0.4pt + box-line-col }
+            if not split-last-row-for-source and main-rows-count > 0 and y == main-rows-count - 1 { 0.8pt + lukb-navy } else if is-tufte-style { none } else { 0.4pt + box-line-col }
           },
           ..(if in-box {
             (
@@ -1116,14 +1116,14 @@
                 align: aligns,
                 stroke: (x, y) => if is-lukb-design {
                   (
-                    top: 0.45pt + lukb-border,
+                    top: none,
                     bottom: 0.7pt + lukb-text,
                     left: none,
                     right: none,
                   )
                 } else {
                   (
-                    top: 0.4pt + lukb-border,
+                    top: none,
                     bottom: 0.8pt + lukb-navy,
                     ..(if is-tufte-style { (left: none, right: none) } else { (:) })
                   )
